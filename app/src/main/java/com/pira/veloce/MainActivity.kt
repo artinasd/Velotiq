@@ -147,9 +147,13 @@ fun Veloce(vm: VeloceModel) {
     var importPresetMode by remember { mutableStateOf<Int?>(null) }
     var manualLocalId by remember { mutableStateOf<String?>(null) }
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    var showRouting by rememberSaveable { mutableStateOf(false) }
+    var showApps by rememberSaveable { mutableStateOf(false) }
     val homeList = rememberLazyListState()
     val homeState = rememberSaveableStateHolder()
     fun showServers() {
+        showApps = false
+        showRouting = false
         tab = 0
         homeList.requestScrollToItem(1) // The Servers header follows the dashboard.
     }
@@ -166,7 +170,6 @@ fun Veloce(vm: VeloceModel) {
             editingTor = null
         }
     }
-    var showApps by rememberSaveable { mutableStateOf(false) }
     var plainDialog by remember { mutableStateOf(false) }
     var permissionPending by rememberSaveable { mutableStateOf(false) }
     val consent =
@@ -267,8 +270,14 @@ fun Veloce(vm: VeloceModel) {
         }
         lastImport = ui.imports
     }
-    val visibleTab = if (tab == 1) 0 else tab // Restore the old Servers tab as Home.
-    BackHandler(enabled = visibleTab != 0 || showApps) { if (showApps) showApps = false else tab = 0 }
+    val visibleTab = if (tab == 3) 3 else 0 // Restore legacy tabs (Servers, Routing) as Home.
+    BackHandler(enabled = visibleTab != 0 || showRouting || showApps) {
+        when {
+            showApps -> showApps = false
+            showRouting -> showRouting = false
+            else -> tab = 0
+        }
+    }
     val rtlFont = if (langOf(ui.profile.policy.language).rtl) vazirmatn(c) else null
     MaterialTheme(
         typography =
@@ -398,7 +407,12 @@ fun Veloce(vm: VeloceModel) {
                 ) {
                     Box(Modifier.weight(1f).widthIn(max = 680.dp).fillMaxWidth()) {
                         AnimatedContent(
-                            targetState = if (showApps) 4 else visibleTab,
+                            targetState =
+                                when {
+                                    showApps -> 4
+                                    showRouting -> 2
+                                    else -> visibleTab
+                                },
                             transitionSpec = { fadeIn() togetherWith fadeOut() },
                             label = "Screen",
                         ) { index ->
@@ -488,12 +502,20 @@ fun Veloce(vm: VeloceModel) {
                                         )
                                     }
                                 }
-                                2 ->
-                                    Routing(ui, vm) {
-                                        vm.readApps()
-                                        showApps = true
-                                    }
-                                3 -> Settings(ui, vm)
+                                2 -> homeState.SaveableStateProvider("routing") {
+                                    Routing(
+                                        ui,
+                                        vm,
+                                        openApps = {
+                                            vm.readApps()
+                                            showApps = true
+                                        },
+                                        onBack = { showRouting = false },
+                                    )
+                                }
+                                3 -> homeState.SaveableStateProvider("settings") {
+                                    Settings(ui, vm, openRouting = { showRouting = true })
+                                }
                                 4 -> Apps(ui, vm) { showApps = false }
                             }
                         }
@@ -502,7 +524,7 @@ fun Veloce(vm: VeloceModel) {
                                 Modifier.fillMaxWidth().align(Alignment.TopCenter)
                             )
                     }
-                    if (!showApps) Navigation(visibleTab) { tab = it }
+                    if (!showApps && !showRouting) Navigation(visibleTab) { tab = it }
                 }
             }
             if (importing)
@@ -622,7 +644,6 @@ private fun Navigation(tab: Int, change: (Int) -> Unit) {
     val items =
         listOf(
             Triple(0, "Home", Icons.Outlined.PowerSettingsNew),
-            Triple(2, "Routing", Icons.Outlined.AltRoute),
             Triple(3, "Settings", Icons.Outlined.Tune),
         )
     Row(

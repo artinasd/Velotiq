@@ -9,6 +9,7 @@ import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings as AndroidSettings
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -145,9 +146,11 @@ private fun Save(ui: ScreenState, changed: Boolean, action: () -> Unit) {
 
 /** The Routing screen: region routing, rules, LAN sharing. */
 @Composable
-fun Routing(ui: ScreenState, vm: VeloceModel, openApps: () -> Unit) {
+fun Routing(ui: ScreenState, vm: VeloceModel, openApps: () -> Unit, onBack: () -> Unit) {
     val p = ui.profile.policy
     var d by remember(p) { mutableStateOf(p) }
+    val closeRouting = { if (d != p) vm.save(d, onBack) else onBack() }
+    BackHandler(enabled = d != p) { vm.save(d, onBack) }
     LaunchedEffect(d) {
         if (d != p) {
             kotlinx.coroutines.delay(600)
@@ -158,7 +161,30 @@ fun Routing(ui: ScreenState, vm: VeloceModel, openApps: () -> Unit) {
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Title("Routing", "Choose what passes through the VPN")
+        Row(
+            Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = closeRouting) {
+                Icon(Icons.Outlined.ArrowBack, tr(LocalLang.current, "Back"))
+            }
+            Column(Modifier.weight(1f)) {
+                Text(
+                    tr(LocalLang.current, "Routing"),
+                    fontSize = 26.sp,
+                    lineHeight = 32.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = if (langOf(LocalLang.current).rtl) 0.sp else (-0.8).sp,
+                    maxLines = 1,
+                )
+                Text(
+                    trMessage(LocalLang.current, "Choose what passes through the VPN"),
+                    color = Mist,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                )
+            }
+        }
         CardBox {
             Label(tr(LocalLang.current, "Routing region"))
             val regions =
@@ -417,7 +443,7 @@ private fun Options(title: String, options: List<String>, value: String, onPick:
 
 /** The Settings screen (see the file header). */
 @Composable
-fun Settings(ui: ScreenState, vm: VeloceModel) {
+fun Settings(ui: ScreenState, vm: VeloceModel, openRouting: () -> Unit) {
     val p = ui.profile.policy
     val context = LocalContext.current
     var d by remember(p) { mutableStateOf(p) }
@@ -488,6 +514,27 @@ fun Settings(ui: ScreenState, vm: VeloceModel) {
                 d.autoUpdate,
             ) {
                 d = d.copy(autoUpdate = it)
+            }
+        }
+        CardBox {
+            Row(
+                Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable { if (d != p) vm.save(d, openRouting) else openRouting() }
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Outlined.AltRoute, null, tint = tint)
+                TwoLines(
+                    "Routing",
+                    "Choose what passes through the VPN",
+                    Modifier.weight(1f).padding(horizontal = 12.dp),
+                )
+                Icon(
+                    Icons.Outlined.ChevronRight,
+                    tr(LocalLang.current, "Routing"),
+                    tint = Mist,
+                )
             }
         }
         CardBox {
