@@ -636,7 +636,7 @@ fun Servers(
     val canTestAll = labels.testableSources.isNotEmpty()
     val sortedNodes = if (fastFirst) remember(p.sources, ui.ping, collapsed) {
         p.sources.filter { it.id !in collapsed }.associate { source ->
-            source.id to source.nodes.sortedBy { ui.ping[it.id]?.median ?: Int.MAX_VALUE }
+            source.id to source.nodes.sortedBy { ui.ping[pingKey(source.id, it.id)]?.median ?: Int.MAX_VALUE }
         }
     } else emptyMap()
 
@@ -664,11 +664,11 @@ fun Servers(
                             )
                         }
                         IconButton(onClick = {
-                            if (ui.testing) vm.stopTesting() else vm.measure(nodes)
+                            if (ui.testingAll) vm.stopTesting() else vm.measureAll(p.sources)
                         }) {
                             Icon(
-                                if (ui.testing) Icons.Outlined.Stop else Icons.Outlined.Speed,
-                                tr(lang, if (ui.testing) "Stop" else "Real Delay"),
+                                if (ui.testingAll) Icons.Outlined.Stop else Icons.Outlined.Speed,
+                                tr(lang, if (ui.testingAll) "Stop" else "Real Delay"),
                                 tint = tint,
                             )
                         }
@@ -775,16 +775,18 @@ fun Servers(
                             translate = false,
                         )
                     }
-                    if (canTest)
+                    if (canTest) {
+                        val sourceTesting = s.id in ui.testingSources
                         IconButton(onClick = {
-                            if (ui.testing) vm.stopTesting() else vm.measure(s.nodes)
+                            if (sourceTesting) vm.stopTesting() else vm.measureSource(s)
                         }) {
                             Icon(
-                                if (ui.testing) Icons.Outlined.Stop else Icons.Outlined.Speed,
-                                tr(lang, if (ui.testing) "Stop" else "Real Delay"),
+                                if (sourceTesting) Icons.Outlined.Stop else Icons.Outlined.Speed,
+                                tr(lang, if (sourceTesting) "Stop" else "Real Delay"),
                                 tint = tint,
                             )
                         }
+                    }
                     if (s.url.isNotEmpty())
                         IconButton(onClick = { vm.refresh(listOf(s)) }, enabled = !ui.busy) {
                             Icon(Icons.Outlined.Refresh, tr(lang, "Refresh ") + s.name, tint = tint)
@@ -847,11 +849,11 @@ fun Servers(
                         labels.rows.getValue(node),
                         isSelected = p.selected == node.id,
                         last = index == displayedNodes.lastIndex,
-                        delay = ui.ping[node.id],
+                        delay = ui.ping[pingKey(s.id, node.id)],
                         busy = ui.busy,
                         onSelect = { vm.select(node.id, onChosen) },
                         onEdit = { onEditNode(s, node) },
-                        onTest = { vm.measure(listOf(node)) },
+                        onTest = { vm.measureNode(s.id, node) },
                     )
                 }
             }

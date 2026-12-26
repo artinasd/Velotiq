@@ -464,6 +464,7 @@ fun Veloce(vm: VeloceModel) {
                                             }
                                         },
                                     ) {
+                                        val chosenSourceId = ui.profile.initialServerSourceId
                                         Home(
                                             ui.profile,
                                             session,
@@ -474,9 +475,15 @@ fun Veloce(vm: VeloceModel) {
                                                 chosen?.takeIf {
                                                     it.id == session.id &&
                                                         !VpnProfiles.hasNoDelayTest(it)
-                                                }?.let { ui.ping[it.id] },
+                                                }?.let { node ->
+                                                    ui.ping[pingKey(chosenSourceId, node.id)]
+                                                        ?: ui.profile.sources.firstNotNullOfOrNull { s ->
+                                                            ui.ping[pingKey(s.id, node.id)]
+                                                        }
+                                                },
                                             onPing = {
-                                                chosen?.let { vm.measure(listOf(it)) }
+                                                if (chosen != null && chosenSourceId.isNotEmpty())
+                                                    vm.measureNode(chosenSourceId, chosen)
                                             },
                                             onPower = {
                                                 when (session.phase) {

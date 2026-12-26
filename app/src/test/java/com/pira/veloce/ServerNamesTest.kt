@@ -138,4 +138,67 @@ class ServerNamesTest {
         assertEquals("", Profile(sources, "gone").initialServerSourceId)
         assertEquals("", Profile(emptyList(), "a").initialServerSourceId)
     }
+
+    @Test
+    fun pingPlanForSingleSourceIsolatesSharedNodeIds() {
+        val shared = node("shared", "EU")
+        val onlyA = node("a1", "US")
+        val currentPing = mapOf(
+            pingKey("subB", "shared") to Delay(busy = true),
+            pingKey("subA", "shared") to Delay(median = 120),
+        )
+        val plan = buildPingPlan(listOf("subA" to shared, "subA" to onlyA), currentPing)
+
+        assertEquals(listOf(shared, onlyA), plan.todo)
+        assertEquals(setOf(pingKey("subA", "shared"), pingKey("subA", "a1")), plan.targetKeys)
+        assertEquals(
+            mapOf(
+                "shared" to listOf(pingKey("subA", "shared")),
+                "a1" to listOf(pingKey("subA", "a1")),
+            ),
+            plan.keysByNodeId,
+        )
+        assertFalse(pingKey("subB", "shared") in plan.targetKeys)
+    }
+
+    @Test
+    fun pingPlanForAllSourcesDeduplicatesNodesAndSkipsBusyOrNonTestable() {
+        val shared = node("shared", "EU")
+        val wg = Node("wg", "WireGuard", "wireguard", "example.com", 51820, """{"type":"wireguard"}""")
+        val currentPing = mapOf(pingKey("subB", "shared") to Delay(busy = true))
+        val plan = buildPingPlan(
+            listOf("subA" to shared, "subB" to shared, "subA" to wg, "subB" to wg),
+            currentPing,
+        )
+
+        assertEquals(listOf(shared), plan.todo)
+        assertEquals(setOf(pingKey("subA", "shared")), plan.targetKeys)
+        assertEquals(mapOf("shared" to listOf(pingKey("subA", "shared"))), plan.keysByNodeId)
+
+        val planBothFree = buildPingPlan(
+            listOf("subA" to shared, "subB" to shared, "subA" to wg),
+            emptyMap(),
+        )
+        assertEquals(listOf(shared), planBothFree.todo)
+        assertEquals(setOf(pingKey("subA", "shared"), pingKey("subB", "shared")), planBothFree.targetKeys)
+        assertEquals(
+            mapOf("shared" to listOf(pingKey("subA", "shared"), pingKey("subB", "shared"))),
+            planBothFree.keysByNodeId,
+        )
+    }
+
+    @Test
+    fun prunePingForProfileKeepsOnlyRemainingSourceKeys() {
+        val shared = node("shared", "EU")
+        val other = node("other", "US")
+        val ping = mapOf(
+            pingKey("subA", "shared") to Delay(median = 100),
+            pingKey("subB", "shared") to Delay(median = 250),
+            pingKey("subB", "other") to Delay(median = 300),
+        )
+        val remaining = Profile(listOf(Source("subA", "A", "https://example.com/a", 1L, listOf(shared))))
+        val pruned = prunePingForProfile(ping, remaining)
+
+        assertEquals(mapOf(pingKey("subA", "shared") to Delay(median = 100)), pruned)
+    }
 }

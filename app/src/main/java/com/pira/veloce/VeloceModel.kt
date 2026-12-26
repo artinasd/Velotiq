@@ -38,6 +38,39 @@ data class Delay(
             }
 }
 
+internal fun pingKey(sourceId: String, nodeId: String): String = "$sourceId:$nodeId"
+
+internal data class PingPlan(
+    val todo: List<Node>,
+    val targetKeys: Set<String>,
+    val keysByNodeId: Map<String, List<String>>,
+)
+
+internal fun buildPingPlan(
+    targets: List<Pair<String, Node>>,
+    currentPing: Map<String, Delay>,
+): PingPlan {
+    val uniqueTargets =
+        targets.distinctBy { (srcId, node) -> pingKey(srcId, node.id) }.filterNot { (srcId, node) ->
+            VpnProfiles.hasNoDelayTest(node) || currentPing[pingKey(srcId, node.id)]?.busy == true
+        }
+    return PingPlan(
+        todo = uniqueTargets.map { it.second }.distinctBy { it.id },
+        targetKeys = uniqueTargets.mapTo(HashSet()) { (srcId, node) -> pingKey(srcId, node.id) },
+        keysByNodeId = uniqueTargets.groupBy({ it.second.id }) { (srcId, node) -> pingKey(srcId, node.id) },
+    )
+}
+
+internal fun prunePingForProfile(
+    ping: Map<String, Delay>,
+    profile: Profile,
+): Map<String, Delay> {
+    val valid = profile.sources.flatMapTo(HashSet()) { src ->
+        src.nodes.map { node -> pingKey(src.id, node.id) }
+    }
+    return ping.filterKeys { it in valid }
+}
+
 /** One installed app, for the per-app proxy picker. */
 data class Installed(val id: String, val label: String, val icon: android.graphics.Bitmap? = null)
 
@@ -50,6 +83,8 @@ data class ScreenState(
     val apps: List<Installed>? = null,
     val ping: Map<String, Delay> = emptyMap(),
     val testing: Boolean = false,
+    val testingAll: Boolean = false,
+    val testingSources: Set<String> = emptySet(),
     val update: UpdateState = UpdateState(),
     val core: String = "Loading…",
     val message: String? = null,
@@ -91,7 +126,12 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
         else pending.value = value
     }
 
-    private val testJobs = mutableSetOf<Job>()
+    private data class ActiveTest(
+        val job: Job,
+        val all: Boolean,
+        val sourceId: String?,
+    )
+    private val activeTests = mutableListOf<ActiveTest>()
 
     /** Session (node + start time) the Home ping already ran for. */
     private var homePingKey = ""
@@ -192,9 +232,11 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
                 val key = session.id + "@" + session.started
                 if (key == homePingKey) return@collect
                 homePingKey = key
-                val node =
-                    state.value.profile.nodes.find { it.id == session.id }
-                        ?: return@collect
+                val target =
+                    state.value.profile.sources.firstNotNullOfOrNull { s ->
+                        s.nodes.find { it.id == session.id }?.let { s.id to it }
+                    } ?: return@collect
+                val (sourceId, node) = target
                 if (VpnProfiles.hasNoDelayTest(node)) return@collect
                 // Let the tunnel settle before the first probe.
                 delay(600)
@@ -203,7 +245,7 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
                             it.started == session.started
                     }
                 )
-                    measure(listOf(node))
+                    measureNode(sourceId, node)
             }
         }
     }
@@ -251,7 +293,7 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
                         message = note,
                         ping =
                             if (p.policy != old.profile.policy) emptyMap()
-                            else it.ping.filterKeys { id -> p.nodes.any { node -> node.id == id } },
+                            else prunePingForProfile(it.ping, p),
                     )
                 }
                 after?.invoke()
@@ -946,44 +988,75 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
         // must never update a row belonging to a fresh tap.
         testEpoch.incrementAndGet()
         testOwners.clear()
-        val jobs = testJobs.toList()
-        testJobs.clear()
-        jobs.forEach { it.cancel() }
+        val tests = activeTests.toList()
+        activeTests.clear()
+        tests.forEach { it.job.cancel() }
         state.update { s ->
-            s.copy(testing = false, ping = s.ping.mapValues { (_, delay) ->
-                if (delay.busy) Delay(problem = "Stopped") else delay
-            })
+            s.copy(
+                testing = false,
+                testingAll = false,
+                testingSources = emptySet(),
+                ping = s.ping.mapValues { (_, delay) ->
+                    if (delay.busy) Delay(problem = "Stopped") else delay
+                },
+            )
         }
         Core.stopDelayTest()
     }
 
-    fun measure(nodes: List<Node>) {
-        if (state.value.busy || nodes.isEmpty()) return
-        val p = state.value.profile.policy
-        /**
-         * VPN endpoints and Tor have no ping/Test in
-         * any delay mode (URL, TCP or ICMP): they never enter a
-         * test, bulk or single.
-         */
-        val todo = nodes.distinctBy { it.id }.filterNot {
-            VpnProfiles.hasNoDelayTest(it) || state.value.ping[it.id]?.busy == true
+    private fun parseDelayJson(json: String?): Delay =
+        try {
+            val j = JSONObject(json ?: "{}")
+            if (j.has("reason") || !j.has("median"))
+                Delay(problem = j.optString("reason", "Failed"))
+            else
+                Delay(
+                    j.getInt("median"),
+                    j.getInt("success"),
+                    false,
+                    j.getInt("min").toString() + "\u2013" + j.getInt("max") + " ms",
+                )
+        } catch (_: Exception) {
+            Delay(problem = "Failed")
         }
-        if (todo.isEmpty()) return
+
+    fun measureSource(source: Source) {
+        if (state.value.busy || source.nodes.isEmpty()) return
+        if (state.value.testing) stopTesting()
+        measureTargets(source.nodes.map { source.id to it }, all = false, sourceId = source.id)
+    }
+
+    fun measureAll(sources: List<Source>) {
+        if (state.value.busy) return
+        val targets = sources.flatMap { s -> s.nodes.map { s.id to it } }
+        if (targets.isEmpty()) return
+        if (state.value.testing) stopTesting()
+        measureTargets(targets, all = true, sourceId = null)
+    }
+
+    fun measureNode(sourceId: String, node: Node) {
+        if (state.value.busy) return
+        measureTargets(listOf(sourceId to node), all = false, sourceId = null)
+    }
+
+    private fun measureTargets(
+        targets: List<Pair<String, Node>>,
+        all: Boolean,
+        sourceId: String?,
+    ) {
+        if (state.value.busy || targets.isEmpty()) return
+        val plan = buildPingPlan(targets, state.value.ping)
+        if (plan.todo.isEmpty()) return
         val epoch = testEpoch.get()
         val serial = testSerial.incrementAndGet()
-        val todoIds = todo.mapTo(HashSet()) { it.id }
-        for (id in todoIds) testOwners[id] = serial
         val profile = state.value.profile
-        val snapshot =
-            state.value.ping.filterKeys { id ->
-                nodes.none { it.id == id && VpnProfiles.hasNoDelayTest(it) }
-            }
-        state.update {
-            it.copy(
-                testing = true,
-                ping = snapshot + todo.associate { n -> n.id to Delay(busy = true) },
-            )
-        }
+        val p = profile.policy
+        val previous = state.value.ping
+        val dropKeys =
+            targets.filter { (_, node) -> VpnProfiles.hasNoDelayTest(node) }
+                .mapTo(HashSet()) { (srcId, node) -> pingKey(srcId, node.id) }
+        for (key in plan.targetKeys) testOwners[key] = serial
+        lateinit var entry: ActiveTest
         val job =
             viewModelScope.launch(start = CoroutineStart.LAZY) {
                 try {
@@ -991,36 +1064,20 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
                         withContext(Dispatchers.IO) {
                             ensureActive()
                             runCatching {
-                                    Core.delays(app, todo, p, profile.selected, all = profile.nodes) { id, json ->
+                                    Core.delays(app, plan.todo, p, profile.selected, all = profile.nodes) { id, json ->
                                         /**
                                          * Show each result as it lands, like
                                          * hiddify-app's proxies page.
                                          */
-                                        val delay =
-                                            try {
-                                                val j = JSONObject(json)
-                                                if (j.has("reason") || !j.has("median"))
-                                                    Delay(
-                                                        problem =
-                                                            j.optString("reason", "Failed")
-                                                    )
-                                                else
-                                                    Delay(
-                                                        j.getInt("median"),
-                                                        j.getInt("success"),
-                                                        false,
-                                                        j.getInt("min").toString() +
-                                                            "\u2013" +
-                                                            j.getInt("max") +
-                                                            " ms",
-                                                    )
-                                            } catch (_: Exception) {
-                                                Delay(problem = "Failed")
-                                            }
+                                        val delay = parseDelayJson(json)
+                                        val keys = plan.keysByNodeId[id].orEmpty()
                                         state.update { st ->
-                                            if (testEpoch.get() == epoch && testOwners[id] == serial)
-                                                st.copy(ping = st.ping + (id to delay))
-                                            else st
+                                            if (testEpoch.get() != epoch) return@update st
+                                            val updates =
+                                                keys.filter { testOwners[it] == serial }
+                                                    .associateWith { delay }
+                                            if (updates.isEmpty()) st
+                                            else st.copy(ping = st.ping + updates)
                                         }
                                     }
                                 }
@@ -1029,49 +1086,48 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
                     ensureActive()
                     state.update { s ->
                         if (testEpoch.get() != epoch) return@update s
-                        s.copy(
-                            ping =
-                                s.ping +
-                                    todo.filter { testOwners[it.id] == serial }.associate { node ->
-                                        node.id to
-                                            try {
-                                                val j = JSONObject(results[node.id] ?: "{}")
-                                                if (j.has("reason") || !j.has("median"))
-                                                    Delay(problem = j.optString("reason", "Failed"))
-                                                else
-                                                    Delay(
-                                                        j.getInt("median"),
-                                                        j.getInt("success"),
-                                                        false,
-                                                        j.getInt("min").toString() +
-                                                            "–" +
-                                                            j.getInt("max") +
-                                                            " ms",
-                                                    )
-                                            } catch (_: Exception) {
-                                                Delay(problem = "Failed")
-                                            }
-                                    }
-                        )
+                        val updates = mutableMapOf<String, Delay>()
+                        for (node in plan.todo) {
+                            val keys =
+                                plan.keysByNodeId[node.id].orEmpty()
+                                    .filter { testOwners[it] == serial }
+                            if (keys.isEmpty()) continue
+                            val delay = parseDelayJson(results[node.id])
+                            for (key in keys) updates[key] = delay
+                        }
+                        if (updates.isEmpty()) s else s.copy(ping = s.ping + updates)
                     }
                 } finally {
-                    testJobs.remove(coroutineContext[Job])
+                    activeTests.remove(entry)
                     state.update { s ->
                         if (testEpoch.get() != epoch) return@update s
                         s.copy(
-                            testing = testJobs.isNotEmpty(),
+                            testing = activeTests.isNotEmpty(),
+                            testingAll = activeTests.any { t -> t.all },
+                            testingSources = activeTests.mapNotNullTo(HashSet()) { t -> t.sourceId },
                             ping =
-                                s.ping.mapValues { (id, v) ->
-                                    if (v.busy && id in todoIds && testOwners[id] == serial)
-                                        snapshot[id] ?: Delay(problem = "Stopped")
+                                s.ping.mapValues { (key, v) ->
+                                    if (v.busy && key in plan.targetKeys && testOwners[key] == serial)
+                                        previous[key] ?: Delay(problem = "Stopped")
                                     else v
                                 },
                         )
                     }
-                    for (id in todoIds) testOwners.remove(id, serial)
+                    for (key in plan.targetKeys) testOwners.remove(key, serial)
                 }
             }
-        testJobs += job
+        entry = ActiveTest(job, all = all, sourceId = sourceId)
+        activeTests += entry
+        state.update { st ->
+            st.copy(
+                testing = activeTests.isNotEmpty(),
+                testingAll = activeTests.any { t -> t.all },
+                testingSources = activeTests.mapNotNullTo(HashSet()) { t -> t.sourceId },
+                ping =
+                    st.ping.filterKeys { it !in dropKeys } +
+                        plan.targetKeys.associateWith { Delay(busy = true) },
+            )
+        }
         job.start()
     }
 
