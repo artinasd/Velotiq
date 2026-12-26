@@ -17,7 +17,6 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
@@ -55,6 +54,7 @@ data class ScreenState(
     val core: String = "Loading…",
     val message: String? = null,
     val imports: Int = 0,
+    val serverLabels: ServerListLabels = ServerListLabels(),
 )
 
 /** Main view model (see the file header). */
@@ -110,9 +110,11 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
     init {
         viewModelScope.launch {
             try {
-                val p =
+                val (p, serverLabels) =
                     withContext(Dispatchers.IO) {
-                        Vault.read(app).also { warmStrings(it.policy.language) }
+                        val profile = Vault.read(app)
+                        warmStrings(profile.policy.language)
+                        profile to ServerListLabels.from(profile)
                     }
                 /*
                  * Show the UI as soon as the profiles are read.
@@ -127,7 +129,7 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
                  * for the warm-up.
                  */
                 state.update {
-                    it.copy(profile = p, loading = false, core = Core.VERSION)
+                    it.copy(profile = p, loading = false, core = Core.VERSION, serverLabels = serverLabels)
                 }
                 watchHomePing()
                 viewModelScope.launch {
@@ -213,7 +215,7 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
         state.update { it.copy(busy = true) }
         viewModelScope.launch {
             try {
-                val (p, note) =
+                val (p, note, serverLabels) =
                     withContext(Dispatchers.IO) {
                         val (next, info) = transform(old.profile)
                         check(next.sources.sumOf { it.nodes.size } <= 3000)
@@ -222,12 +224,16 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
                             next.copy(
                                 selected = if (next.selected in valid) next.selected else "",
                             )
+                        val labels = if (fixed.sources === old.profile.sources &&
+                            fixed.policy.language == old.profile.policy.language
+                        ) old.serverLabels else ServerListLabels.from(fixed)
                         Vault.write(app, fixed)
-                        fixed to info
+                        Triple(fixed, info, labels)
                     }
                 state.update {
                     it.copy(
                         profile = p,
+                        serverLabels = serverLabels,
                         busy = false,
                         message = note,
                         ping =
@@ -328,6 +334,7 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
                             if (it.id == src.id)
                                 it.copy(
                                     name = name.ifBlank { it.name },
+                                    autoName = it.autoName && (name.isBlank() || name == it.name),
                                     // A local subscription never gains a URL.
                                     url = if (it.local) "" else url.trim(),
                                 )
@@ -399,7 +406,7 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
         return out.toString("UTF-8")
     }
 
-    private fun fetch(url: String): String {
+    private fun fetch(url: String): SubscriptionFeed {
         val u = Subscriptions.checked(url)
         val req =
             Request.Builder()
@@ -408,7 +415,8 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
                 .build()
         return http.newCall(req).execute().use { r ->
             check(r.isSuccessful && (!u.isHttps || r.request.url.isHttps))
-            checkNotNull(r.body).byteStream().use(::limited)
+            val body = checkNotNull(r.body).byteStream().use(::limited)
+            Subscriptions.feed(body, r.header("profile-title"))
         }
     }
 
@@ -453,12 +461,12 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
                             .also { require(it.isHttps || consentHttp) }
                             .toString()
                     else ""
+                val feed = if (remote && uri == null) fetch(url) else null
                 val body =
                     when {
                         uri != null ->
                             checkNotNull(app.contentResolver.openInputStream(uri)).use(::limited)
-                        remote -> fetch(url)
-                        else -> raw
+                        else -> feed?.body ?: raw
                     }
                 /**
                  * A picked file names the server after the file
@@ -494,12 +502,13 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
                     p.withLocalNodes(nodes, targetId, targetName) to info
                 } else {
                     val prev = p.sources.find { it.url == url }
-                    val title =
-                        name.trim().take(60).ifBlank {
-                            prev?.name
-                                ?: url.toHttpUrlOrNull()?.host
-                                ?: "Local import " + (p.sources.size + 1)
-                        }
+                    val enteredName = name.trim().take(60)
+                    val autoName = enteredName.isEmpty() && (prev?.autoName ?: true)
+                    val title = enteredName.ifBlank {
+                        feed?.title?.takeIf { autoName }
+                            ?: prev?.name
+                            ?: Subscriptions.checked(url).host
+                    }
                     val src =
                         Source(
                             prev?.id ?: UUID.randomUUID().toString(),
@@ -507,6 +516,7 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
                             url,
                             System.currentTimeMillis(),
                             nodes,
+                            autoName = autoName,
                         )
                     p.copy(
                         sources = listOf(src) + p.sources.filterNot { it.id == src.id },
@@ -815,8 +825,13 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
                         if (s.url.isBlank() || s !in sources) s
                         else
                             try {
-                                val nodes = parse(fetch(s.url)).first
-                                s.copy(updated = System.currentTimeMillis(), nodes = nodes)
+                                val feed = fetch(s.url)
+                                val nodes = parse(feed.body).first
+                                s.copy(
+                                    name = feed.title?.takeIf { s.autoName } ?: s.name,
+                                    updated = System.currentTimeMillis(),
+                                    nodes = nodes,
+                                )
                             } catch (_: Exception) {
                                 failures++
                                 s

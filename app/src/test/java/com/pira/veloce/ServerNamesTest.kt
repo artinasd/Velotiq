@@ -11,6 +11,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ServerNamesTest {
+    @Test
+    fun cachedLabelsPreserveNamesAndPingEligibility() {
+        val proxy = Node("proxy", "🇮🇷 آرتین + EU", "vless", "example.org", 443, """{"type":"vless"}""")
+        val endpoint = Node("wg", "VPN 🛡", "wireguard", "example.org", 51820, """{"type":"wireguard"}""")
+        val source = Source("sub", "اشتراک 🌐", "https://example.org/sub", 1, listOf(proxy, endpoint))
+        val labels = ServerListLabels.from(Profile(listOf(source), policy = Policy(language = "fa")))
+
+        assertEquals(source.name, labels.sourceNames.getValue(source.id))
+        assertEquals(proxy.name, labels.rows.getValue(proxy).name)
+        assertEquals(endpoint.name, labels.rows.getValue(endpoint).name)
+        assertTrue(labels.rows.getValue(proxy).canTest)
+        assertFalse(labels.rows.getValue(endpoint).canTest)
+        assertTrue(source.id in labels.testableSources)
+    }
+
     private fun node(id: String, name: String) =
         Node(id, name, "vless", "example.com", 443, """{"_out":{"tag":"$name"}}""")
 

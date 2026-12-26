@@ -5,8 +5,12 @@
 package com.pira.veloce
 
 import java.util.UUID
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONArray
 import org.json.JSONObject
+
+internal const val DEFAULT_THEME = "light"
+internal const val DEFAULT_ACCENT = 1 // Blue in the appearance palette.
 
 /**
  * The Hiddify (x-ray, sing-box) core uniquifies duplicate tags as
@@ -157,6 +161,8 @@ data class Source(
      * have no such flag and read as false, so nothing migrates.
      */
     val local: Boolean = false,
+    /** A remote title supplied by the feed or inferred from its hostname. */
+    val autoName: Boolean = false,
 ) {
     fun json() =
         JSONObject()
@@ -165,15 +171,18 @@ data class Source(
             .put("url", url)
             .put("manual", manual)
             .put("local", local)
+            .put("autoName", autoName)
             .put("updated", updated)
             .put("nodes", JSONArray(nodes.map { it.json() }))
 
     companion object {
-        fun read(j: JSONObject) =
-            Source(
+        fun read(j: JSONObject): Source {
+            val name = j.getString("name")
+            val url = j.getString("url")
+            return Source(
                 j.getString("id"),
-                j.getString("name"),
-                j.getString("url"),
+                name,
+                url,
                 j.getLong("updated"),
                 // Names already stored are cleaned on load too,
                 // so a list saved with `§ N` markers or 1.0.41's
@@ -182,7 +191,10 @@ data class Source(
                 cleanNodeNames(j.getJSONArray("nodes").objects().map { Node.read(it) }),
                 j.optBoolean("manual", false),
                 j.optBoolean("local", false),
+                // Older unnamed subscriptions were saved with just the hostname.
+                j.optBoolean("autoName", name == url.toHttpUrlOrNull()?.host),
             )
+        }
     }
 }
 
@@ -205,7 +217,7 @@ data class Policy(
     val geoSite: Boolean = true,
     val mode: String = "all",
     val packages: Set<String> = emptySet(),
-    val accent: Int = 0,
+    val accent: Int = DEFAULT_ACCENT,
     val motion: Boolean = true,
     val refresh: Boolean = false,
     val fakeDns: Boolean = false,
@@ -231,7 +243,7 @@ data class Policy(
     val lanPort: Int = 2080,
     val lanPassword: String = "",
     val language: String = "en",
-    val theme: String = "dark", // dark | light
+    val theme: String = DEFAULT_THEME, // dark | light
     /**
      * Android service mode: "vpn" (VpnService TUN, the default) or
      * "proxy" (no TUN; a local SOCKS/HTTP mixed inbound on
@@ -405,7 +417,7 @@ data class Policy(
                 j.getBoolean("GeoSite"),
                 j.getString("mode"),
                 List(a.length()) { a.getString(it) }.toSet(),
-                j.optInt("accent", 0),
+                j.optInt("accent", DEFAULT_ACCENT),
                 j.optBoolean("motion", true),
                 j.optBoolean("refresh", false),
                 j.optBoolean("FakeDNS", false),
@@ -432,7 +444,7 @@ data class Policy(
                 j.optInt("LANPort", 2080),
                 j.optString("LANPassword", ""),
                 j.optString("language", "en"),
-                j.optString("theme", "dark"),
+                j.optString("theme", DEFAULT_THEME),
                 j.optString("ServiceMode", "vpn").takeIf { it == "proxy" } ?: "vpn",
                 j.optInt("ProxyPort", 10808).takeIf { it in 1024..65535 } ?: 10808,
                 (j.optJSONArray("CustomRules")?.let { array ->

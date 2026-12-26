@@ -1,15 +1,12 @@
 /**
- * Home screen: connection button, status and selected server.
- * Also holds the small formatting helpers (clock, byte counts)
- * shared by the status cards.
+ * Home dashboard: connection control, status, timer and delay.
  */
 package com.pira.veloce
 
-import android.net.TrafficStats
-import android.os.Process
 import android.os.SystemClock
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.*
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -21,10 +18,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
@@ -41,41 +38,22 @@ fun Home(
     session: Session,
     busy: Boolean,
     onAdd: () -> Unit,
-    onServers: () -> Unit,
-    onRouting: () -> Unit,
     onPower: () -> Unit,
     ping: Delay? = null,
     onPing: () -> Unit = {},
+    connectingSince: Long? = null,
 ) {
     val lang = LocalLang.current
     val node = p.current
     val phase = session.phase
     val active = phase == Phase.ON
-    var duration by remember(session) { mutableLongStateOf(0L) }
-    var down by remember(session) { mutableLongStateOf(0L) }
-    var up by remember(session) { mutableLongStateOf(0L) }
+    val duration = remember(session) { mutableLongStateOf(0L) }
     LaunchedEffect(session) {
         while (active) {
-            duration = (SystemClock.elapsedRealtime() - session.started) / 1000L
-            val uid = Process.myUid()
-            down = delta(TrafficStats.getUidRxBytes(uid), session.rx)
-            up = delta(TrafficStats.getUidTxBytes(uid), session.tx)
+            duration.longValue = (SystemClock.elapsedRealtime() - session.started) / 1000L
             delay(1000)
         }
     }
-    /**
-     * Exit location of the live connection, shown as flag +
-     * city/country on the selected-server card. It lives in the
-     * session state (Tunnel.live), filled in once per connection
-     * by the tunnel service, so it stays put across tab switches,
-     * the server list and background/foreground with no refetch
-     * and no globe flash; it clears on disconnect and on
-     * server/profile/chain/mode changes, which reconnect. The id
-     * check is a last guard against showing a previous server's
-     * exit. Until the lookup answers (or if all tries fail) only
-     * the globe icon shows.
-     */
-    val exit = session.exit?.takeIf { active && session.id == node?.id }
     val status =
         when (phase) {
             Phase.ON ->
@@ -96,22 +74,20 @@ fun Home(
                 if (node != null) "Tap to connect"
                 else if (p.nodes.isEmpty()) "Import a server to begin" else "Choose a server"
         }
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        val portalSize = (maxHeight * .39f).coerceIn(208.dp, 330.dp)
+    Box(Modifier.fillMaxWidth()) {
+        val portalSize = 176.dp
         Column(
             Modifier.fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .heightIn(min = maxHeight)
                 .padding(bottom = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Row(
-                Modifier.fillMaxWidth().padding(22.dp, 14.dp),
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 val ac = tint
-                Canvas(Modifier.size(35.dp)) {
+                Canvas(Modifier.size(30.dp)) {
                     val w = size.width
                     drawPath(
                         Path().apply {
@@ -138,15 +114,20 @@ fun Home(
                 }
                 Text(
                     tr(lang, "Veloce"),
-                    fontSize = 24.sp,
+                    fontSize = 22.sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = if (langOf(lang).rtl) 0.sp else (-.8).sp,
                     modifier = Modifier.padding(start = 9.dp).weight(1f),
                 )
                 RoundIcon(Icons.Outlined.Add, "Import subscription", onAdd)
             }
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Row(
+                Modifier.padding(horizontal = 20.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+            ) {
                 Row(
+                    Modifier.weight(1f, fill = false),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -169,20 +150,14 @@ fun Home(
                         letterSpacing = if (langOf(lang).rtl) 0.sp else 2.sp,
                     )
                 }
-                Text(
-                    clock(duration),
-                    fontSize = 42.sp,
-                    lineHeight = 52.sp,
-                    fontWeight = FontWeight.Light,
-                    letterSpacing = 1.sp,
-                )
+                ConnectionClock(duration)
             }
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Box(
                     Modifier.fillMaxWidth().height(portalSize),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Halo(active, phase == Phase.STARTING, p.policy.motion)
+                    ConnectionDial(active, phase == Phase.STARTING, Modifier.matchParentSize())
                     Box(
                         Modifier.size(portalSize * .52f)
                             .clip(CircleShape)
@@ -195,7 +170,10 @@ fun Home(
                         contentAlignment = Alignment.Center,
                     ) {
                         if (phase == Phase.STARTING || phase == Phase.STOPPING) {
-                            ConnectingSpinner(p.policy.motion, Modifier.fillMaxSize(.58f))
+                            ConnectingSpinner(
+                                if (phase == Phase.STARTING && p.policy.motion) connectingSince else null,
+                                Modifier.fillMaxSize(.58f),
+                            )
                         } else {
                             Icon(
                                 Icons.Outlined.PowerSettingsNew,
@@ -272,306 +250,139 @@ fun Home(
                         modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp),
                     )
             }
-            Column(
-                Modifier.fillMaxWidth().padding(horizontal = 21.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(15.dp),
-            ) {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 6.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Counter(Icons.Outlined.South, "Received", bytes(down), tint)
-                    Box(Modifier.width(1.dp).height(32.dp).background(Line))
-                    Counter(Icons.Outlined.North, "Sent", bytes(up), Violet)
-                }
-                Row(
-                    Modifier.fillMaxWidth()
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(
-                            Brush.linearGradient(if (darkTheme) listOf(Color(0xff1a2032), Color(0xff141626)) else listOf(Color(0xffffffff), Color(0xffe9eef8)))
-                        )
-                        .border(1.dp, Line, RoundedCornerShape(24.dp))
-                        .clickable { if (p.nodes.isEmpty()) onAdd() else onServers() }
-                        .padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(13.dp),
-                ) {
-                    Box(
-                        Modifier.size(45.dp).background(tint.copy(.10f), CircleShape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        val flag = exit?.flag.orEmpty()
-                        if (active && flag.isNotEmpty())
-                            Text(
-                                flag,
-                                fontSize = 26.sp,
-                                fontFamily =
-                                    flagFont(
-                                        androidx.compose.ui.platform.LocalContext
-                                            .current
-                                    ),
-                            )
-                        else
-                            Icon(
-                                if (node == null) Icons.Outlined.Add
-                                else Icons.Outlined.Public,
-                                null,
-                                tint = tint,
-                            )
-                    }
-                    TwoLines(
-                        node?.name
-                            ?: if (p.nodes.isEmpty()) "Add subscription" else "Select a server",
-                        node?.let {
-                            it.displayKind +
-                                "  ·  " +
-                                (if (p.policy.serviceMode == "proxy")
-                                    "SOCKS/HTTP 127.0.0.1:" + p.policy.proxyPort
-                                else trMessage(lang, p.policy.appSummary)) +
-                                (exit?.takeIf { active && it.label.isNotBlank() }
-                                    ?.let {
-                                        "  ·  " + tr(lang, "Exit") + ": " + it.label
-                                    } ?: "")
-                        }
-                            ?: "Link, clipboard or file",
-                        Modifier.weight(1f),
-                    )
-                    Icon(
-                        Icons.Outlined.ChevronRight,
-                        tr(lang, "Open servers"),
-                        tint = Mist,
-                    )
-                }
-                Row(
-                    Modifier.fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable(onClick = onRouting)
-                        .padding(horizontal = 5.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        Icons.Outlined.AltRoute,
-                        null,
-                        tint = Mist,
-                        modifier = Modifier.size(17.dp),
-                    )
-                    Text(
-                        tr(lang, "Routing region"),
-                        color = Mist,
-                        fontSize = 13.sp,
-                        modifier = Modifier.weight(1f).padding(start = 8.dp),
-                    )
-                    if (p.policy.regionRoutingMode != "off")
-                        Text(
-                            p.policy.regionFlag,
-                            fontSize = 16.sp,
-                            fontFamily =
-                                flagFont(androidx.compose.ui.platform.LocalContext.current),
-                        )
-                    Text(
-                        if (p.policy.regionRoutingMode == "off") trMessage(lang, p.policy.regionRoutingSummary) else " " + tr(lang, p.policy.regionName) + " · " + trMessage(lang, p.policy.regionRoutingSummary),
-                        color = if (p.policy.regionRoutingMode != "off") tint else Mist,
-                        fontSize = 13.sp,
-                    )
-                    Icon(
-                        Icons.Outlined.ChevronRight,
-                        null,
-                        tint = Mist,
-                        modifier = Modifier.size(17.dp),
-                    )
-                }
-            }
         }
     }
 }
 
 
-/**
- * Connecting indicator inside the power button, like the desktop app:
- * a rotating arc (plus a counter-rotating inner arc and a pulsing centre)
- * so it is obvious the tunnel is still connecting. The button stays
- * tappable to cancel. With Motion off the arcs are drawn statically.
- */
+private const val CONNECT_MOTION_MS = 1_000
+
+/** Make one turn, then keep the connecting indicator still. */
 @Composable
-private fun ConnectingSpinner(motion: Boolean, modifier: Modifier = Modifier) {
-    val t =
-        if (motion) {
-            val transition = rememberInfiniteTransition(label = "Connecting")
-            val phase by
-                transition.animateFloat(
-                    0f,
-                    1f,
-                    infiniteRepeatable(tween(1100, easing = LinearEasing)),
-                    label = "ConnectingPhase",
-                )
-            phase
-        } else .125f
+private fun ConnectingSpinner(connectingSince: Long?, modifier: Modifier = Modifier) {
+    val progress = remember(connectingSince) { Animatable(0f) }
+    LaunchedEffect(connectingSince) {
+        if (connectingSince == null) return@LaunchedEffect
+        val elapsed = (SystemClock.elapsedRealtime() - connectingSince)
+            .coerceIn(0L, CONNECT_MOTION_MS.toLong()).toInt()
+        progress.snapTo(elapsed / CONNECT_MOTION_MS.toFloat())
+        val remaining = CONNECT_MOTION_MS - elapsed
+        if (remaining > 0) progress.animateTo(1f, tween(remaining, easing = LinearEasing))
+    }
+
     val accent = tint
-    Canvas(modifier) {
-        val stroke = size.minDimension * .075f
-        val inset = stroke / 2f
-        val arcSize = Size(size.width - stroke, size.height - stroke)
-        val topLeft = Offset(inset, inset)
-        drawArc(
-            color = Mist.copy(.28f),
-            startAngle = 0f,
-            sweepAngle = 360f,
-            useCenter = false,
-            topLeft = topLeft,
-            size = arcSize,
-            style = Stroke(stroke, cap = StrokeCap.Round),
-        )
-        drawArc(
-            brush = Brush.sweepGradient(listOf(accent, Violet, accent)),
-            startAngle = t * 360f - 90f,
-            sweepAngle = 265f,
-            useCenter = false,
-            topLeft = topLeft,
-            size = arcSize,
-            style = Stroke(stroke, cap = StrokeCap.Round),
-        )
-        val innerInset = size.minDimension * .20f
-        drawArc(
-            color = Ice.copy(.85f),
-            startAngle = -t * 360f,
-            sweepAngle = 110f,
-            useCenter = false,
-            topLeft = Offset(innerInset, innerInset),
-            size = Size(size.width - innerInset * 2, size.height - innerInset * 2),
-            style = Stroke(stroke * .7f, cap = StrokeCap.Round),
-        )
-        val pulse = .5f + .5f * sin(t * 2f * PI.toFloat())
-        drawCircle(
-            color = accent.copy(.55f + .45f * pulse),
-            radius = size.minDimension * (.045f + .02f * pulse),
-            center = center,
-        )
-    }
-}
+    val violet = Violet
+    val trackColor = Mist.copy(.28f)
+    val innerColor = Ice.copy(.85f)
+    Spacer(
+        modifier.drawWithCache {
+            val stroke = size.minDimension * .075f
+            val rim = Stroke(stroke, cap = StrokeCap.Round)
+            val innerRim = Stroke(stroke * .7f, cap = StrokeCap.Round)
+            val topLeft = Offset(stroke / 2f, stroke / 2f)
+            val arcSize = Size(size.width - stroke, size.height - stroke)
+            val innerInset = size.minDimension * .20f
+            val innerTopLeft = Offset(innerInset, innerInset)
+            val innerSize = Size(size.width - innerInset * 2f, size.height - innerInset * 2f)
+            val brush = Brush.sweepGradient(listOf(accent, violet, accent))
 
-@Composable
-private fun Halo(active: Boolean, starting: Boolean, motion: Boolean) {
-    val color by animateColorAsState(if (active) tint else Violet, tween(520), label = "Glow")
-    val mint = tint
-    val t =
-        if (motion) {
-            val transition = rememberInfiniteTransition(label = "Pulse")
-            val phase by
-                transition.animateFloat(
-                    0f,
-                    1f,
-                    infiniteRepeatable(
-                        tween(
-                            if (starting) 1600 else if (active) 7000 else 16000,
-                            easing = LinearEasing,
-                        )
-                    ),
-                    label = "Phase",
-                )
-            phase
-        } else .125f
-    Canvas(Modifier.fillMaxSize()) {
-        val r = size.minDimension * .265f
-        val x = center.x
-        val y = center.y
-        val spin = t * 2f * PI.toFloat()
-        val pulse = sin(spin)
-        drawCircle(
-            Brush.radialGradient(
-                listOf(color.copy(.42f), color.copy(.10f), Color.Transparent),
-                center,
-                r * 2.35f,
-            ),
-            r * 2.35f,
-        )
-        // Continuous strands bend around the power switch and fade at the edges.
-        for (k in 0..27) {
-            val j = k / 27f
-            val path = Path()
-            for (i in 0..96) {
-                val h = i / 96f
-                val dx = (h - .5f) * size.width
-                val z = dx / r
-                val bend = (.19f + .41f * j) * sin(z * 2.4f + spin + j * 2.1f)
-                val dy = r * (bend + (j - .5f) * .49f + .14f * cos(z * 4.6f - spin))
-                if (i == 0) path.moveTo(0f, y + dy) else path.lineTo(h * size.width, y + dy)
+            onDrawBehind {
+                val angle = progress.value * 360f + 45f
+                drawArc(trackColor, 0f, 360f, false, topLeft, arcSize, style = rim)
+                drawArc(brush, angle - 90f, 265f, false, topLeft, arcSize, style = rim)
+                drawArc(innerColor, -angle, 110f, false, innerTopLeft, innerSize, style = innerRim)
+                drawCircle(accent, size.minDimension * .055f)
             }
-            drawPath(
-                path,
-                Brush.horizontalGradient(
-                    listOf(
-                        Color.Transparent,
-                        Violet.copy(.22f),
-                        color.copy(.09f),
-                        mint.copy(.23f),
-                        Color.Transparent,
-                    )
-                ),
-                style = Stroke(.72.dp.toPx()),
-            )
         }
-        fun arc(scale: Float, start: Float, sweep: Float, paint: Brush, w: Float) {
-            val q = r * scale
-            drawArc(
-                paint,
-                start,
-                sweep,
-                false,
-                Offset(x - q, y - q),
-                Size(q * 2, q * 2),
-                style = Stroke(w, cap = StrokeCap.Round),
-            )
-        }
-        for (k in 0..2) drawCircle(
-            color.copy(.14f - .035f * k),
-            r * (1.22f + .24f * k + .03f * pulse),
-            style = Stroke(1.dp.toPx()),
-        )
-        for (i in 0..71) {
-            val a = i * PI.toFloat() / 36f
-            val dir = Offset(cos(a), sin(a))
-            drawLine(
-                if (i % 6 == 0) color.copy(.7f) else Mist.copy(.24f),
-                center + dir * (r * 1.35f),
-                center + dir * (r * if (i % 6 == 0) 1.42f else 1.38f),
-                1.dp.toPx(),
-            )
-        }
-        val glow = Brush.sweepGradient(listOf(mint, Violet, mint))
-        arc(1.13f, t * 360, if (starting) 100f else 255f, glow, 2.dp.toPx())
-        arc(1.13f, t * 360 + 275, 58f, glow, 1.dp.toPx())
-        for (i in 1..4) {
-            val a = spin + i * 1.86f
-            val point = center + Offset(cos(a), sin(a)) * (r * (1.4f + i * .064f))
-            drawCircle(
-                Brush.radialGradient(listOf(color, Color.Transparent), point, 8.dp.toPx()),
-                8.dp.toPx(),
-                point,
-            )
-            drawCircle(Ice, 1.3.dp.toPx(), point)
-        }
-        val fills =
-            if (active) listOf(Ice, mint, mint.copy(.86f))
-            else if (darkTheme) listOf(Color(0xff313550), Color(0xff191e35), Color(0xff0f1221)) else listOf(Color(0xffdfe6f5), Color(0xffcdd8ee), Color(0xffb9c8e4))
-        drawCircle(Brush.radialGradient(fills, Offset(x - r * .32f, y - r * .61f), r * 1.7f), r)
-        drawCircle(glow, r, style = Stroke(1.8.dp.toPx()))
-        drawCircle(Ice.copy(.12f), r * .93f, style = Stroke(1.dp.toPx()))
+    )
+}
+
+/** Static dial artwork. Paths and brushes change only with size or appearance. */
+@Composable
+private fun ConnectionDial(active: Boolean, starting: Boolean, modifier: Modifier = Modifier) {
+    val accent = tint
+    val violet = Violet
+    val color = if (active) accent else violet
+    val ice = Ice
+    val mist = Mist
+    val fill = when {
+        active -> listOf(ice, accent, accent.copy(.86f))
+        darkTheme -> listOf(Color(0xff313550), Color(0xff191e35), Color(0xff0f1221))
+        else -> listOf(Color(0xffdfe6f5), Color(0xffcdd8ee), Color(0xffb9c8e4))
     }
+
+    Spacer(
+        modifier.graphicsLayer().drawWithCache {
+            val r = size.minDimension * .265f
+            val center = Offset(size.width / 2f, size.height / 2f)
+            val surroundingGlow = Brush.radialGradient(
+                listOf(color.copy(.32f), color.copy(.09f), Color.Transparent),
+                center, r * 2.25f,
+            )
+            val waveTint = Brush.horizontalGradient(
+                listOf(Color.Transparent, violet.copy(.22f), color.copy(.10f), accent.copy(.24f), Color.Transparent)
+            )
+            val waves = Path().apply {
+                for (strand in 0..11) {
+                    val j = strand / 11f
+                    for (i in 0..56) {
+                        val x = i * size.width / 56f
+                        val z = (x - center.x) / r
+                        val bend = (.19f + .41f * j) * sin(z * 2.4f + .75f + j * 2.1f)
+                        val y = center.y + r * (bend + (j - .5f) * .49f + .14f * cos(z * 4.6f - .75f))
+                        if (i == 0) moveTo(x, y) else lineTo(x, y)
+                    }
+                }
+            }
+            val majorMarks = Path()
+            val minorMarks = Path()
+            for (i in 0 until 36) {
+                val angle = i * PI.toFloat() / 18f
+                val direction = Offset(cos(angle), sin(angle))
+                val major = i % 3 == 0
+                val mark = if (major) majorMarks else minorMarks
+                val start = center + direction * (r * 1.35f)
+                val end = center + direction * (r * if (major) 1.42f else 1.38f)
+                mark.moveTo(start.x, start.y)
+                mark.lineTo(end.x, end.y)
+            }
+            val waveStroke = Stroke(.72.dp.toPx())
+            val ringStroke = Stroke(1.dp.toPx())
+            val dialFill = Brush.radialGradient(fill, center - Offset(r * .32f, r * .61f), r * 1.7f)
+            val dialRim = Brush.sweepGradient(listOf(accent, violet, accent))
+            val dialStroke = Stroke(1.8.dp.toPx())
+            val arcRadius = r * 1.13f
+            val arcTopLeft = center - Offset(arcRadius, arcRadius)
+            val arcSize = Size(arcRadius * 2f, arcRadius * 2f)
+            val outerArc = Stroke(2.dp.toPx(), cap = StrokeCap.Round)
+            val innerArc = Stroke(1.dp.toPx(), cap = StrokeCap.Round)
+            onDrawBehind {
+                drawCircle(surroundingGlow, r * 2.25f)
+                drawPath(waves, waveTint, style = waveStroke)
+                for (i in 0..2) drawCircle(
+                    color.copy(.14f - .035f * i), r * (1.22f + .24f * i), style = ringStroke,
+                )
+                drawPath(majorMarks, color.copy(.7f), style = ringStroke)
+                drawPath(minorMarks, mist.copy(.24f), style = ringStroke)
+                drawCircle(dialFill, r)
+                drawCircle(dialRim, r, style = dialStroke)
+                drawCircle(ice.copy(.12f), r * .93f, style = ringStroke)
+                drawArc(dialRim, 45f, if (starting) 100f else 255f, false, arcTopLeft, arcSize, style = outerArc)
+                drawArc(dialRim, 320f, 58f, false, arcTopLeft, arcSize, style = innerArc)
+            }
+        }
+    )
 }
 
 @Composable
-private fun Counter(icon: ImageVector, label: String, amount: String, col: Color) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(9.dp),
-    ) {
-        Icon(icon, null, tint = col, modifier = Modifier.size(18.dp))
-        Column {
-            Text(tr(LocalLang.current, label), color = Mist, fontSize = 12.sp)
-            Text(amount, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-        }
-    }
+private fun ConnectionClock(duration: LongState) {
+    Text(
+        clock(duration.longValue),
+        fontSize = 26.sp,
+        lineHeight = 32.sp,
+        fontWeight = FontWeight.Light,
+        letterSpacing = 1.sp,
+    )
 }
 
 /** Format a duration in seconds as HH:MM:SS. */
@@ -600,12 +411,13 @@ fun bytes(n: Long): String {
         )
 }
 
-@Preview(showBackground = true, backgroundColor = 0xff080a14, widthDp = 393, heightDp = 760)
+@Preview(showBackground = true, backgroundColor = 0xfff4f6fb, widthDp = 393, heightDp = 760)
 @Composable
 private fun HomePreview() {
-    MaterialTheme(colorScheme = if (darkTheme) darkColorScheme(primary = accentFor(0), onBackground = Ice) else lightColorScheme(primary = accentFor(0), onBackground = Ice)) {
+    val accent = accentFor(DEFAULT_ACCENT)
+    MaterialTheme(colorScheme = if (darkTheme) darkColorScheme(primary = accent, onBackground = Ice) else lightColorScheme(primary = accent, onBackground = Ice)) {
         CompositionLocalProvider(LocalContentColor provides Ice) {
-            Home(Profile(policy = Policy(motion = false)), Session(), false, {}, {}, {}, {})
+            Home(Profile(policy = Policy(motion = false)), Session(), false, {}, {})
         }
     }
 }

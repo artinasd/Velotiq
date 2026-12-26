@@ -14,8 +14,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -26,7 +27,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -603,32 +608,21 @@ fun ImportDialog(
         )
 }
 
-/** The server list screen (see the file header). */
+/** Home dashboard followed by the subscription and server list in one scroll. */
 @Composable
 fun Servers(
     ui: ScreenState,
     vm: VeloceModel,
+    listState: LazyListState,
     onImport: (String?) -> Unit,
-    /*
-     * Sources -> New subscription -> External link: the Add servers
-     * modal with the URL type already selected.
-     */
-    onImportUrl: () -> Unit = {},
+    onImportUrl: () -> Unit,
     onChosen: () -> Unit,
     onEdit: (Source?) -> Unit,
-    onEditNode: (Source, Node) -> Unit = { _, _ -> },
+    onEditNode: (Source, Node) -> Unit,
+    dashboard: @Composable () -> Unit,
 ) {
     val p = ui.profile
-    /*
-     * Opening Servers lands on the subscription of the currently
-     * selected config (its local/manual group when it has one,
-     * else All). Plain remember, not rememberSaveable: this is
-     * only the initial filter for this visit, so switching chips
-     * (or to Sources) is never fought by a recomposition, and the
-     * next visit starts from the then-selected config again.
-     */
-    var source by remember { mutableStateOf(p.initialServerSourceId) }
-    var manage by remember { mutableStateOf(false) }
+    var collapsed by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     var fastFirst by rememberSaveable { mutableStateOf(false) }
     var copying by remember { mutableStateOf<Source?>(null) }
     var creatingLocal by remember { mutableStateOf(false) }
@@ -636,317 +630,229 @@ fun Servers(
     val context = LocalContext.current
     var deleting by remember { mutableStateOf<Source?>(null) }
     var editing by remember { mutableStateOf<Source?>(null) }
-    // A filter whose source was deleted (in Sources) falls back to All.
-    val activeSource = if (p.sources.any { it.id == source }) source else ""
-    val filtered =
-        remember(p, activeSource) {
-            p.sources.find { it.id == activeSource }?.nodes ?: p.nodes
+    val nodes = remember(p.sources) { p.nodes }
+    val remote = remember(p.sources) { p.sources.filter { it.url.isNotEmpty() } }
+    val labels = ui.serverLabels
+    val canTestAll = labels.testableSources.isNotEmpty()
+    val sortedNodes = if (fastFirst) remember(p.sources, ui.ping, collapsed) {
+        p.sources.filter { it.id !in collapsed }.associate { source ->
+            source.id to source.nodes.sortedBy { ui.ping[it.id]?.median ?: Int.MAX_VALUE }
         }
-    /*
-     * Warm the delay-test core for the group on screen as
-     * soon as Servers opens (and on every group change), so
-     * tapping Real Delay fires its asks at a core that is
-     * already running instead of cold-starting one and
-     * waiting seconds for the first result. No-op while
-     * connected or already warm; see Core.prewarmTestCore.
-     */
-    val appContext = LocalContext.current.applicationContext
-    LaunchedEffect(filtered, p.policy, manage, ui.testing) {
-        if (!manage && !ui.testing)
-            withContext(Dispatchers.IO) {
-                Core.prewarmTestCore(appContext, filtered, p.policy)
-            }
-    }
-    Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
-        Title("Servers", p.nodes.size.toString() + " servers in " + p.sources.size + " sources") {
-            RoundIcon(Icons.Outlined.Add, "Add servers") { onImport(null) }
-        }
-        Choices(listOf("Servers", "Sources"), if (manage) 1 else 0) { manage = it == 1 }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { onEdit(null) }) { Text(tr(LocalLang.current, "Add manually")) }
-            Spacer(Modifier.weight(1f))
-            /*
-             * VPN endpoint profiles have no
-             * delay test, so a list of only those shows no Real
-             * Delay or sort control.
-             */
-            if (!manage && filtered.any { !VpnProfiles.hasNoDelayTest(it) }) {
-                IconButton(onClick = { fastFirst = !fastFirst }) {
-                    Icon(
-                        Icons.Outlined.Sort,
-                        tr(LocalLang.current, "Sort by Real Delay"),
-                        tint = if (fastFirst) tint else Mist,
+    } else emptyMap()
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        state = listState,
+        contentPadding = PaddingValues(bottom = 16.dp),
+    ) {
+        item(key = "dashboard", contentType = "dashboard") { dashboard() }
+        item(key = "servers", contentType = "serverControls") {
+            val lang = LocalLang.current
+            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TwoLines(
+                        "Servers",
+                        "${nodes.size} servers in ${p.sources.size} sources",
+                        Modifier.weight(1f),
                     )
-                }
-                TextButton(
-                    onClick = {
-                        if (ui.testing) vm.stopTesting() else vm.measure(filtered.toList())
+                    if (canTestAll) {
+                        IconButton(onClick = { fastFirst = !fastFirst }) {
+                            Icon(
+                                Icons.Outlined.Sort,
+                                tr(lang, "Sort by Real Delay"),
+                                tint = if (fastFirst) tint else Mist,
+                            )
+                        }
+                        IconButton(onClick = {
+                            if (ui.testing) vm.stopTesting() else vm.measure(nodes)
+                        }) {
+                            Icon(
+                                if (ui.testing) Icons.Outlined.Stop else Icons.Outlined.Speed,
+                                tr(lang, if (ui.testing) "Stop" else "Real Delay"),
+                                tint = tint,
+                            )
+                        }
                     }
-                ) {
-                    Text(
-                        tr(LocalLang.current, if (ui.testing) "Stop" else "Real Delay")
-                    )
-                }
-            }
-        }
-        if (p.sources.isEmpty()) {
-            CardBox {
-                Icon(
-                    Icons.Outlined.CloudDownload,
-                    null,
-                    tint = tint,
-                    modifier = Modifier.size(34.dp),
-                )
-                Text(tr(LocalLang.current, "Bring your own server"), fontSize = 20.sp)
-                Text(tr(LocalLang.current, "Add a subscription or a configuration file from your provider."), color = Mist)
-                Button(onClick = { choosingSubscription = true }) {
-                    Text(tr(LocalLang.current, "New subscription"))
-                }
-            }
-        } else if (manage) {
-            val remote = p.sources.filter { it.url.isNotEmpty() }
-            LazyColumn(
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                contentPadding = PaddingValues(bottom = 20.dp),
-            ) {
-                item {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (remote.isNotEmpty())
-                            TextButton(onClick = { vm.refresh(remote) }, enabled = !ui.busy) {
-                                Text(tr(LocalLang.current, "Refresh all subscriptions"))
-                            }
-                        Spacer(Modifier.weight(1f))
-                        TextButton(
-                            onClick = { choosingSubscription = true },
+                    ServerActions { dismiss ->
+                        DropdownMenuItem(
+                            text = { Text(tr(lang, "Add servers")) },
+                            onClick = {
+                                dismiss()
+                                onImport(null)
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(tr(lang, "Add manually")) },
+                            onClick = {
+                                dismiss()
+                                onEdit(null)
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(tr(lang, "New subscription")) },
+                            onClick = {
+                                dismiss()
+                                choosingSubscription = true
+                            },
                             enabled = !ui.busy,
-                        ) {
-                            Icon(Icons.Outlined.Add, null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
+                        )
+                        if (remote.isNotEmpty())
+                            DropdownMenuItem(
+                                text = { Text(tr(lang, "Refresh all subscriptions")) },
+                                onClick = {
+                                    dismiss()
+                                    vm.refresh(remote)
+                                },
+                                enabled = !ui.busy,
+                            )
+                    }
+                }
+                if (p.sources.isEmpty()) {
+                    CardBox {
+                        Icon(
+                            Icons.Outlined.CloudDownload,
+                            null,
+                            tint = tint,
+                            modifier = Modifier.size(34.dp),
+                        )
+                        Text(tr(LocalLang.current, "Bring your own server"), fontSize = 20.sp)
+                        Text(tr(LocalLang.current, "Add a subscription or a configuration file from your provider."), color = Mist)
+                        Button(onClick = { choosingSubscription = true }) {
                             Text(tr(LocalLang.current, "New subscription"))
                         }
                     }
                 }
-                items(p.sources, key = { it.id }) { s ->
-                    CardBox {
-                        val age =
+            }
+        }
+        p.sources.forEach { s ->
+            val expanded = s.id !in collapsed
+            val displayedNodes = sortedNodes[s.id] ?: s.nodes
+            val hasBody = expanded && (s.local || displayedNodes.isNotEmpty())
+            item(key = "source:${s.id}", contentType = "subscription") {
+                val lang = LocalLang.current
+                val canTest = s.id in labels.testableSources
+                val shape = if (hasBody) RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
+                    else RoundedCornerShape(18.dp)
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 8.dp)
+                        .clip(shape).background(Panel).border(1.dp, Line, shape)
+                        .padding(start = 10.dp, end = 2.dp, top = 3.dp, bottom = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
+                            .toggleable(value = expanded) { open ->
+                                collapsed = ArrayList(
+                                    if (open) collapsed - s.id else collapsed + s.id
+                                )
+                            }
+                            .heightIn(min = 48.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                            null,
+                            tint = tint,
+                            modifier = Modifier.padding(end = 4.dp).size(20.dp),
+                        )
+                        val type = when {
+                            s.local -> "Local subscription"
+                            s.manual -> "Manual"
+                            s.url.isEmpty() -> "Local"
+                            s.url.startsWith("http:") -> "HTTP"
+                            else -> "HTTPS"
+                        }
+                        val age = remember(s.updated) {
                             DateUtils.getRelativeTimeSpanString(
                                 s.updated,
                                 System.currentTimeMillis(),
                                 DateUtils.MINUTE_IN_MILLIS,
                             )
+                        }
                         TwoLines(
-                            s.name,
-                            tr(
-                                LocalLang.current,
-                                when {
-                                    s.local -> "Local subscription"
-                                    s.manual -> "Manual"
-                                    s.url.isEmpty() -> "Local"
-                                    s.url.startsWith("http:") -> "HTTP"
-                                    else -> "HTTPS"
-                                },
-                            ) +
-                                " · " +
-                                s.nodes.size +
-                                tr(LocalLang.current, " servers · ") +
-                                age,
+                            labels.sourceNames.getValue(s.id),
+                            tr(lang, type) + " · " + s.nodes.size + tr(lang, " servers · ") + age,
+                            translate = false,
                         )
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            TextButton(
+                    }
+                    if (canTest)
+                        IconButton(onClick = {
+                            if (ui.testing) vm.stopTesting() else vm.measure(s.nodes)
+                        }) {
+                            Icon(
+                                if (ui.testing) Icons.Outlined.Stop else Icons.Outlined.Speed,
+                                tr(lang, if (ui.testing) "Stop" else "Real Delay"),
+                                tint = tint,
+                            )
+                        }
+                    if (s.url.isNotEmpty())
+                        IconButton(onClick = { vm.refresh(listOf(s)) }, enabled = !ui.busy) {
+                            Icon(Icons.Outlined.Refresh, tr(lang, "Refresh ") + s.name, tint = tint)
+                        }
+                    ServerActions { dismiss ->
+                        if (s.local)
+                            DropdownMenuItem(
+                                text = { Text(tr(lang, "Add configs")) },
                                 onClick = {
-                                    source = s.id
-                                    manage = false
-                                }
-                            ) {
-                                Text(tr(LocalLang.current, "View servers"))
-                            }
-                            Spacer(Modifier.weight(1f))
-                            if (s.local)
-                                IconButton(onClick = { onImport(s.id) }, enabled = !ui.busy) {
-                                    Icon(
-                                        Icons.Outlined.Add,
-                                        tr(LocalLang.current, "Add configs"),
-                                        tint = tint,
-                                    )
-                                }
-                            if (s.manual)
-                                IconButton(onClick = { onEdit(s) }, enabled = !ui.busy) {
-                                    Icon(
-                                        Icons.Outlined.Edit,
-                                        tr(LocalLang.current, "Edit server"),
-                                        tint = tint,
-                                    )
-                                }
-                            if (!s.manual)
-                                IconButton(onClick = { editing = s }, enabled = !ui.busy) {
-                                    Icon(
-                                        Icons.Outlined.Edit,
-                                        tr(LocalLang.current, "Edit subscription"),
-                                        tint = tint,
-                                    )
-                                }
-                            if (s.url.isNotEmpty())
-                                IconButton(onClick = { copying = s }) {
-                                    Icon(
-                                        Icons.Outlined.Link,
-                                        tr(LocalLang.current, "Copy deep link"),
-                                        tint = tint,
-                                    )
-                                }
-                            if (s.url.isNotEmpty())
-                                IconButton(
-                                    onClick = { vm.refresh(listOf(s)) },
-                                    enabled = !ui.busy,
-                                ) {
-                                    Icon(
-                                        Icons.Outlined.Refresh,
-                                        tr(LocalLang.current, "Refresh ") + s.name,
-                                        tint = tint,
-                                    )
-                                }
-                            IconButton(onClick = { deleting = s }, enabled = !ui.busy) {
-                                Icon(
-                                    Icons.Outlined.DeleteOutline,
-                                    tr(LocalLang.current, "Remove source"),
-                                    tint = Coral,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        } else {
-            Row(
-                Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                FilterChip(
-                    selected = activeSource == "",
-                    onClick = { source = "" },
-                    label = { Text(tr(LocalLang.current, "All")) },
-                )
-                p.sources.forEach { s ->
-                    FilterChip(
-                        selected = activeSource == s.id,
-                        onClick = { source = s.id },
-                        label = { Text(s.name) },
-                    )
-                }
-            }
-            val selectedLocal = p.sources.find { it.id == activeSource && it.local }
-            if (selectedLocal != null)
-                Row(
-                    Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        selectedLocal.name,
-                        fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
-                        modifier = Modifier.weight(1f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    TextButton(onClick = { onImport(selectedLocal.id) }, enabled = !ui.busy) {
-                        Icon(Icons.Outlined.Add, null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(tr(LocalLang.current, "Add configs"))
-                    }
-                }
-            LazyColumn(
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                contentPadding = PaddingValues(bottom = 24.dp),
-            ) {
-                if (filtered.isEmpty())
-                    item {
-                        Text(
-                            tr(
-                                LocalLang.current,
-                                if (selectedLocal != null)
-                                    "This local subscription is empty. Add configs one by one or as a list."
-                                else "No matches. Try a different filter.",
-                            ),
-                            color = Mist,
-                        )
-                    }
-                items(
-                    if (fastFirst) filtered.sortedBy { ui.ping[it.id]?.median ?: Int.MAX_VALUE }
-                    else filtered,
-                    key = { it.id },
-                ) { n ->
-                    val chosen = p.selected == n.id
-                    // VPN endpoints and Tor have no ping/Test in any mode.
-                    val ms = if (VpnProfiles.hasNoDelayTest(n)) null else ui.ping[n.id]
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .clip(RoundedCornerShape(19.dp))
-                            .background(if (chosen) tint.copy(.08f) else Panel)
-                            .border(
-                                1.dp,
-                                if (chosen) tint.copy(.6f) else Line,
-                                RoundedCornerShape(19.dp),
-                            )
-                            .clickable { vm.select(n.id, onChosen) }
-                            .padding(start = 13.dp, end = 13.dp, top = 10.dp, bottom = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(
-                            Modifier.size(10.dp).background(if (chosen) tint else Line, CircleShape)
-                        )
-                        val results =
-                            if (ms?.median != null && ms.success > 1) " · " + ms.range else ""
-                        TwoLines(
-                            n.name,
-                            n.displayKind +
-                                (if (n.port > 0) " · " + n.port else "") +
-                                (if (n.plain && n.kind != "native")
-                                    tr(LocalLang.current, " · Plain")
-                                else "") +
-                                results,
-                            Modifier.weight(1f).padding(horizontal = 10.dp),
-                        )
-                        /**
-                         * Every config is editable from its row, whatever
-                         * the protocol (VLESS, WireGuard, Aether, VPN, …)
-                         * and whichever subscription it belongs to; the
-                         * edit preserves its id, selection and source.
-                         */
-                        val owner =
-                            p.sources.find { src -> src.nodes.any { it.id == n.id } }
-                        if (owner != null)
-                            IconButton(
-                                onClick = { owner?.let { src -> onEditNode(src, n) } },
+                                    dismiss()
+                                    onImport(s.id)
+                                },
                                 enabled = !ui.busy,
-                            ) {
-                                Icon(
-                                    Icons.Outlined.Edit,
-                                    tr(
-                                        LocalLang.current,
-                                        when {
-                                            n.kind == "aether" -> "Edit Aether settings"
-                                            VpnProfiles.editableInVpnForm(n) ->
-                                                "Edit VPN profile"
-                                            else -> "Edit server"
-                                        },
-                                    ),
-                                    tint = tint,
-                                )
-                            }
-                        if (!VpnProfiles.hasNoDelayTest(n))
-                        TextButton(onClick = { vm.measure(listOf(n)) }) {
-                            Text(
-                                ms?.label?.let { trMessage(LocalLang.current, it) }
-                                    ?: tr(LocalLang.current, "Test"),
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                color =
-                                    when {
-                                        ms?.problem != null -> Coral
-                                        ms?.median != null && ms.median > 500 -> Violet
-                                        else -> tint
-                                    },
                             )
-                        }
+                        DropdownMenuItem(
+                            text = { Text(tr(lang, if (s.manual) "Edit server" else "Edit subscription")) },
+                            onClick = {
+                                dismiss()
+                                if (s.manual) onEdit(s) else editing = s
+                            },
+                            enabled = !ui.busy,
+                        )
+                        if (s.url.isNotEmpty())
+                            DropdownMenuItem(
+                                text = { Text(tr(lang, "Copy deep link")) },
+                                onClick = {
+                                    dismiss()
+                                    copying = s
+                                },
+                            )
+                        DropdownMenuItem(
+                            text = { Text(tr(lang, "Remove source"), color = Coral) },
+                            onClick = {
+                                dismiss()
+                                deleting = s
+                            },
+                            enabled = !ui.busy,
+                        )
                     }
+                }
+            }
+            if (expanded) {
+                if (s.local && s.nodes.isEmpty())
+                    item(key = "empty:${s.id}", contentType = "emptySubscription") {
+                        Text(
+                            tr(LocalLang.current, "This local subscription is empty. Add configs one by one or as a list."),
+                            color = Mist,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)
+                                .background(Panel, RoundedCornerShape(bottomStart = 18.dp, bottomEnd = 18.dp))
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                        )
+                    }
+                itemsIndexed(
+                    displayedNodes,
+                    key = { _, node -> "node:${s.id}:${node.id}" },
+                    contentType = { _, _ -> "server" },
+                ) { index, node ->
+                    ServerRow(
+                        node,
+                        labels.rows.getValue(node),
+                        isSelected = p.selected == node.id,
+                        last = index == displayedNodes.lastIndex,
+                        delay = ui.ping[node.id],
+                        busy = ui.busy,
+                        onSelect = { vm.select(node.id, onChosen) },
+                        onEdit = { onEditNode(s, node) },
+                        onTest = { vm.measure(listOf(node)) },
+                    )
                 }
             }
         }
@@ -1137,7 +1043,7 @@ fun Servers(
                     onClick = {
                         vm.remove(s)
                         deleting = null
-                        source = ""
+                        collapsed = ArrayList(collapsed - s.id)
                     }
                 ) {
                     Text(tr(LocalLang.current, "Remove"), color = Coral)
@@ -1145,5 +1051,103 @@ fun Servers(
             },
             dismissButton = { TextButton(onClick = { deleting = null }) { Text(tr(LocalLang.current, "Cancel")) } },
         )
+    }
+}
+
+@Composable
+private fun ServerActions(content: @Composable ColumnScope.(() -> Unit) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { open = true }) {
+            Icon(Icons.Outlined.MoreVert, tr(LocalLang.current, "More options"), tint = Mist)
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            content { open = false }
+        }
+    }
+}
+
+@Composable
+private fun ServerRow(
+    n: Node,
+    label: ServerRowLabel,
+    isSelected: Boolean,
+    last: Boolean,
+    delay: Delay?,
+    busy: Boolean,
+    onSelect: () -> Unit,
+    onEdit: () -> Unit,
+    onTest: () -> Unit,
+) {
+    val lang = LocalLang.current
+    val canTest = label.canTest
+    val ping = if (canTest) delay?.median?.takeIf { it >= 0 } else null
+    var menuOpen by remember { mutableStateOf(false) }
+    val inset = Modifier.fillMaxWidth().padding(horizontal = 20.dp)
+    val edge = if (last) inset.clip(RoundedCornerShape(bottomStart = 18.dp, bottomEnd = 18.dp)) else inset
+    Column(edge.background(Panel)) {
+        Box(
+            Modifier.fillMaxWidth()
+                .background(if (isSelected) tint.copy(.09f).compositeOver(Panel) else Panel)
+                .semantics { selected = isSelected }
+                .combinedClickable(
+                    onClick = onSelect,
+                    onLongClick = { menuOpen = true },
+                    onLongClickLabel = tr(lang, "More options"),
+                )
+                .heightIn(min = 48.dp)
+                .padding(horizontal = 12.dp, vertical = 5.dp),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                TwoLines(
+                    label.name,
+                    label.detail,
+                    Modifier.weight(1f),
+                    translate = false,
+                )
+                Text(
+                    text = if (ping == null) "n/a" else "$ping ms",
+                    color = when {
+                        ping == null -> Mist
+                        ping < 400 -> if (darkTheme) Color(0xff86efac) else Color(0xff166534)
+                        ping <= 800 -> if (darkTheme) Color(0xfffde047) else Color(0xff805b00)
+                        else -> if (darkTheme) Color(0xffff8585) else Color(0xffb91c1c)
+                    },
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                )
+            }
+            if (menuOpen) {
+                val editLabel = when {
+                    n.kind == "aether" -> "Edit Aether settings"
+                    VpnProfiles.editableInVpnForm(n) -> "Edit VPN profile"
+                    else -> "Edit server"
+                }
+                DropdownMenu(expanded = true, onDismissRequest = { menuOpen = false }) {
+                    DropdownMenuItem(
+                        text = { Text(tr(lang, editLabel)) },
+                        onClick = {
+                            menuOpen = false
+                            onEdit()
+                        },
+                        enabled = !busy,
+                    )
+                    if (canTest)
+                        DropdownMenuItem(
+                            text = { Text(tr(lang, "Test")) },
+                            onClick = {
+                                menuOpen = false
+                                onTest()
+                            },
+                        )
+                }
+            }
+        }
+        if (!last) HorizontalDivider(color = Line, modifier = Modifier.padding(horizontal = 12.dp))
     }
 }

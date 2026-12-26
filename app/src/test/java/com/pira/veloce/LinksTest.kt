@@ -6,6 +6,7 @@ package com.pira.veloce
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
+import java.util.Base64
 
 class LinksTest {
     @Test
@@ -39,6 +40,38 @@ class LinksTest {
             )) {
             assertNull(Subscriptions.read(x))
         }
+    }
+
+    @Test
+    fun subscriptionTitlePrefersHeaderAndRemovesBodyDirective() {
+        val metadata = "#profile-update-interval: 12\r\n"
+        val payload = "dmxlc3M6Ly9leGFtcGxl"
+        val body = "\uFEFF" + metadata + "#Profile-Title: Feed title\r\n" + payload
+        val encoded = Base64.getEncoder().encodeToString("آرتین 🛡".toByteArray())
+        val feed = Subscriptions.feed(body, "base64:$encoded")
+
+        assertEquals("آرتین 🛡", feed.title)
+        assertEquals(metadata + payload, feed.body)
+        assertEquals("Feed title", Subscriptions.feed(body, "base64:!!!").title)
+        assertEquals(payload, Subscriptions.feed("//profile-title: Weekly\n$payload", null).body)
+        assertEquals("Weekly", Subscriptions.feed("//profile-title: Weekly\n$payload", null).title)
+    }
+
+    @Test
+    fun absentTitleLeavesConfigurationUnchanged() {
+        val body = """{"outbounds":[{"tag":"#profile-title: text"}]}"""
+        assertEquals(SubscriptionFeed(body, null), Subscriptions.feed(body, null))
+        assertEquals(SubscriptionFeed(body, null), Subscriptions.feed(body, "\u202E\u0007"))
+    }
+
+    @Test
+    fun legacyHostnameCanUpdateButSavedManualTitleIsPreserved() {
+        val source = Source("remote", "example.org", "https://example.org/sub", 1, emptyList())
+        val legacy = source.json().apply { remove("autoName") }
+        assertTrue(Source.read(legacy).autoName)
+        assertFalse(Source.read(legacy.put("name", "My subscription")).autoName)
+        assertFalse(Source.read(source.json()).autoName)
+        assertTrue(Source.read(source.copy(name = "Provider title", autoName = true).json()).autoName)
     }
 
     @Test

@@ -10,6 +10,7 @@ import android.graphics.Typeface
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.LayoutDirection
+import java.util.concurrent.ConcurrentHashMap
 
 /*
  * Loaded from assets like CCloud-Android so every Android version
@@ -4767,6 +4768,8 @@ fun warmStrings(lang: String) {
 fun trLabel(lang: String, text: String): String =
     if (text.endsWith(" *")) tr(lang, text.dropLast(2)) + " *" else tr(lang, text)
 
+private val messagePatterns = ConcurrentHashMap<String, Regex>()
+
 /**
  * Messages built in the view model or service, with counts or names embedded.
  * Exact strings translate whole; known templates translate around the values.
@@ -4774,7 +4777,8 @@ fun trLabel(lang: String, text: String): String =
 fun trMessage(lang: String, text: String): String {
     val exact = tr(lang, text)
     if (exact != text) return exact
-    fun parts(pattern: String) = Regex(pattern).matchEntire(text)?.groupValues
+    fun parts(pattern: String) =
+        messagePatterns.getOrPut(pattern) { Regex(pattern) }.matchEntire(text)?.groupValues
     parts("""(\d+) servers · (\d+) skipped · (\d+) duplicates""")?.let {
         return it[1] +
             tr(lang, " servers · ") +

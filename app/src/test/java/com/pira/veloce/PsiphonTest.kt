@@ -96,22 +96,25 @@ class PsiphonTest {
 
     @Test
     fun themePolicyRoundTrip() {
-        val p = Policy(theme = "light")
+        val p = Policy(theme = "dark", accent = 2)
         val read = Policy.read(p.json())
-        assertEquals("light", read.theme)
+        assertEquals("dark", read.theme)
+        assertEquals(2, read.accent)
         /**
-         * Older profiles have no theme field (dark), and the removed
-         * connect-time Psiphon chain fields are simply ignored.
+         * Missing appearance fields use the defaults, and the removed
+         * connect-time Psiphon chain fields are ignored.
          */
         val old =
             p.json().apply {
                 remove("theme")
+                remove("accent")
                 put("chainMode", "server-after")
                 put("chainRegion", "DE")
                 put("chainAsk", true)
             }
         val migrated = Policy.read(old)
-        assertEquals("dark", migrated.theme)
+        assertEquals("light", migrated.theme)
+        assertEquals(1, migrated.accent)
         assertFalse(migrated.json().has("chainMode"))
         assertFalse(migrated.json().has("chainAsk"))
     }

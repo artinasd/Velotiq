@@ -9,13 +9,49 @@ import java.net.URLDecoder
 import java.net.URLEncoder
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okio.ByteString.Companion.decodeBase64
 import org.json.JSONObject
 
 /** A subscription link handed to the app from outside. */
 data class Incoming(val url: String, val name: String = "")
 
+/** A downloaded subscription and its optional provider title. */
+internal data class SubscriptionFeed(val body: String, val title: String?)
+
 /** Validates and parses subscription / veloce:// links. */
 object Subscriptions {
+    private val titleComment = Regex(
+        """^[ \t]*(?:#|//)[ \t]*profile-title[ \t]*:[ \t]*([^\r\n]*)(?:\r\n|\n|\r|$)""",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE),
+    )
+
+    internal fun feed(body: String, titleHeader: String?): SubscriptionFeed {
+        val content = body.removePrefix("\uFEFF")
+        val directive = content.lineSequence().take(10)
+            .takeWhile { line ->
+                val trimmed = line.trimStart()
+                trimmed.isEmpty() || trimmed.startsWith("#") || trimmed.startsWith("//")
+            }
+            .firstNotNullOfOrNull { titleComment.matchEntire(it) }
+        // Remove the title line before handing the configuration to the core.
+        val payload = if (directive == null) body else titleComment.replaceFirst(content, "")
+        val title = profileTitle(titleHeader) ?: profileTitle(directive?.groupValues?.get(1))
+        return SubscriptionFeed(payload, title)
+    }
+
+    private fun profileTitle(raw: String?): String? {
+        val value = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val title = if (value.startsWith("base64:", ignoreCase = true)) {
+            val encoded = value.substringAfter(':').trim().takeIf { it.length <= 4096 }
+            encoded?.decodeBase64()?.utf8()?.takeUnless { '\uFFFD' in it } ?: return null
+        } else value
+        return title.filterNot {
+            it.isISOControl() ||
+                (Character.getType(it) == Character.FORMAT.toInt() && it !in '\u200C'..'\u200D')
+        }.trim().take(60).trimEnd { it.isWhitespace() || it.isHighSurrogate() }
+            .takeIf { it.isNotEmpty() }
+    }
+
     fun checked(raw: String): HttpUrl {
         val text = raw.trim()
         require(text.length in 1..8192 && text.none { it.isISOControl() || it == '\\' })

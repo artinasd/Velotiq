@@ -11,6 +11,7 @@ import android.content.pm.PackageManager
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -22,6 +23,7 @@ import androidx.activity.viewModels
 import androidx.compose.animation.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -29,6 +31,7 @@ import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -48,14 +51,14 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 /**
- * App theme: dark by default, light when the user picks it in
+ * App theme: light by default, with dark available in
  * Settings → Appearance (Policy.theme, persisted). The palette names
  * keep their dark-theme meanings (Ink = background, Ice = main text)
  * and flip values, so every screen follows the choice app-wide.
  * darkTheme is snapshot state: reading it in composition or in a
  * Canvas draw block re-runs that block when the theme changes.
  */
-var darkTheme by mutableStateOf(true)
+var darkTheme by mutableStateOf(DEFAULT_THEME == "dark")
 val Ink: Color get() = if (darkTheme) Color(0xff080a14) else Color(0xfff4f6fb)
 val Panel: Color get() = if (darkTheme) Color(0xff141826) else Color(0xffffffff)
 val Line: Color get() = if (darkTheme) Color(0xff2a3043) else Color(0xffd8deeb)
@@ -76,8 +79,8 @@ val swatches = listOf(Color(0xff80f4da), Color(0xff9ec7ff), Color(0xffffb3ce))
  */
 val lightAccents = listOf(Color(0xff0f766e), Color(0xff1d4ed8), Color(0xffbe185d))
 fun accentFor(index: Int): Color =
-    if (darkTheme) swatches.getOrElse(index) { swatches[0] }
-    else lightAccents.getOrElse(index) { lightAccents[0] }
+    if (darkTheme) swatches.getOrElse(index) { swatches[DEFAULT_ACCENT] }
+    else lightAccents.getOrElse(index) { lightAccents[DEFAULT_ACCENT] }
 
 /**
  * Foreground on a filled accent (buttons, power icon): dark on the
@@ -117,9 +120,13 @@ class MainActivity : ComponentActivity() {
 fun Veloce(vm: VeloceModel) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val session by Tunnel.live.collectAsStateWithLifecycle()
+    // Keep the animation window outside the lazy Home item.
+    val connectingSince = remember(session.phase) {
+        if (session.phase == Phase.STARTING) SystemClock.elapsedRealtime() else null
+    }
     val c = LocalContext.current
     val accent = accentFor(ui.profile.policy.accent)
-    val pastel = swatches.getOrElse(ui.profile.policy.accent) { swatches[0] }
+    val pastel = swatches.getOrElse(ui.profile.policy.accent) { swatches[DEFAULT_ACCENT] }
     SideEffect { darkTheme = ui.profile.policy.theme != "light" }
     val chosen = ui.profile.current
     val link by vm.incoming.collectAsStateWithLifecycle()
@@ -135,6 +142,12 @@ fun Veloce(vm: VeloceModel) {
     var importPresetMode by remember { mutableStateOf<Int?>(null) }
     var manualLocalId by remember { mutableStateOf<String?>(null) }
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    val homeList = rememberLazyListState()
+    val homeState = rememberSaveableStateHolder()
+    fun showServers() {
+        tab = 0
+        homeList.requestScrollToItem(1) // The Servers header follows the dashboard.
+    }
     var importing by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(link, ui.loading) {
         if (link != null && !ui.loading) {
@@ -221,7 +234,7 @@ fun Veloce(vm: VeloceModel) {
     fun proceedConnect() {
         when {
             chosen == null ->
-                if (ui.profile.nodes.isEmpty()) add() else tab = 1
+                if (ui.profile.nodes.isEmpty()) add() else showServers()
             chosen.plain -> plainDialog = true
             else -> connect()
         }
@@ -245,11 +258,12 @@ fun Veloce(vm: VeloceModel) {
             editingPsiphon = null
             editingTor = null
             vm.clearLink()
-            tab = 1
+            showServers()
         }
         lastImport = ui.imports
     }
-    BackHandler(enabled = tab != 0 || showApps) { if (showApps) showApps = false else tab = 0 }
+    val visibleTab = if (tab == 1) 0 else tab // Restore the old Servers tab as Home.
+    BackHandler(enabled = visibleTab != 0 || showApps) { if (showApps) showApps = false else tab = 0 }
     val rtlFont = if (langOf(ui.profile.policy.language).rtl) vazirmatn(c) else null
     MaterialTheme(
         typography =
@@ -379,57 +393,20 @@ fun Veloce(vm: VeloceModel) {
                 ) {
                     Box(Modifier.weight(1f).widthIn(max = 680.dp).fillMaxWidth()) {
                         AnimatedContent(
-                            targetState = if (showApps) 4 else tab,
+                            targetState = if (showApps) 4 else visibleTab,
                             transitionSpec = { fadeIn() togetherWith fadeOut() },
                             label = "Screen",
                         ) { index ->
                             when (index) {
-                                0 ->
-                                    Home(
-                                        ui.profile,
-                                        session,
-                                        ui.busy || permissionPending,
-                                        onAdd = { add() },
-                                        onServers = { tab = 1 },
-                                        onRouting = { tab = 2 },
-                                        ping =
-                                            chosen?.takeIf {
-                                                it.id == session.id &&
-                                                    !VpnProfiles.hasNoDelayTest(it)
-                                            }?.let { ui.ping[it.id] },
-                                        onPing = {
-                                            chosen?.let { vm.measure(listOf(it)) }
-                                        },
-                                        onPower = {
-                                            when (session.phase) {
-                                                Phase.ON,
-                                                Phase.STARTING -> Tunnel.stop(c)
-                                                Phase.OFF ->
-                                                    /*
-                                                     * An OpenVPN profile
-                                                     * without saved
-                                                     * credentials (an
-                                                     * auth-user-pass .ovpn)
-                                                     * asks for them first,
-                                                     * then connects.
-                                                     */
-                                                    if (chosen != null &&
-                                                        VpnProfiles.needsCredentials(chosen)
-                                                    )
-                                                        credentialPrompt = chosen
-                                                    else proceedConnect()
-                                                else -> Unit
-                                            }
-                                        },
-                                    )
-                                1 ->
+                                0 -> homeState.SaveableStateProvider("home") {
                                     Servers(
                                         ui,
                                         vm,
+                                        listState = homeList,
                                         onImport = { localId -> add(localId) },
                                         // External link presets URL (type 0).
                                         onImportUrl = { add(null, 0) },
-                                        onChosen = { tab = 0 },
+                                        onChosen = { homeList.requestScrollToItem(0) },
                                         onEdit = { src ->
                                             val node = src?.nodes?.singleOrNull()
                                             when {
@@ -467,7 +444,45 @@ fun Veloce(vm: VeloceModel) {
                                                 }
                                             }
                                         },
-                                    )
+                                    ) {
+                                        Home(
+                                            ui.profile,
+                                            session,
+                                            ui.busy || permissionPending,
+                                            onAdd = { add() },
+                                            connectingSince = connectingSince,
+                                            ping =
+                                                chosen?.takeIf {
+                                                    it.id == session.id &&
+                                                        !VpnProfiles.hasNoDelayTest(it)
+                                                }?.let { ui.ping[it.id] },
+                                            onPing = {
+                                                chosen?.let { vm.measure(listOf(it)) }
+                                            },
+                                            onPower = {
+                                                when (session.phase) {
+                                                    Phase.ON,
+                                                    Phase.STARTING -> Tunnel.stop(c)
+                                                    Phase.OFF ->
+                                                        /*
+                                                         * An OpenVPN profile
+                                                         * without saved
+                                                         * credentials (an
+                                                         * auth-user-pass .ovpn)
+                                                         * asks for them first,
+                                                         * then connects.
+                                                         */
+                                                        if (chosen != null &&
+                                                            VpnProfiles.needsCredentials(chosen)
+                                                        )
+                                                            credentialPrompt = chosen
+                                                        else proceedConnect()
+                                                    else -> Unit
+                                                }
+                                            },
+                                        )
+                                    }
+                                }
                                 2 ->
                                     Routing(ui, vm) {
                                         vm.readApps()
@@ -482,7 +497,7 @@ fun Veloce(vm: VeloceModel) {
                                 Modifier.fillMaxWidth().align(Alignment.TopCenter)
                             )
                     }
-                    if (!showApps) Navigation(tab) { tab = it }
+                    if (!showApps) Navigation(visibleTab) { tab = it }
                 }
             }
             if (importing)
@@ -601,10 +616,9 @@ private fun Navigation(tab: Int, change: (Int) -> Unit) {
     val lang = LocalLang.current
     val items =
         listOf(
-            "Home" to Icons.Outlined.PowerSettingsNew,
-            "Servers" to Icons.Outlined.Dns,
-            "Routing" to Icons.Outlined.AltRoute,
-            "Settings" to Icons.Outlined.Tune,
+            Triple(0, "Home", Icons.Outlined.PowerSettingsNew),
+            Triple(2, "Routing", Icons.Outlined.AltRoute),
+            Triple(3, "Settings", Icons.Outlined.Tune),
         )
     Row(
         Modifier.widthIn(max = 540.dp)
@@ -616,7 +630,7 @@ private fun Navigation(tab: Int, change: (Int) -> Unit) {
             .padding(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        items.forEachIndexed { index, item ->
+        items.forEach { (index, label, icon) ->
             val selected = index == tab
             val color = if (selected) tint else Mist
             Column(
@@ -627,10 +641,10 @@ private fun Navigation(tab: Int, change: (Int) -> Unit) {
                     .padding(vertical = 9.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Icon(item.second, null, tint = color, modifier = Modifier.size(21.dp))
+                Icon(icon, null, tint = color, modifier = Modifier.size(21.dp))
                 Spacer(Modifier.height(3.dp))
                 Text(
-                    tr(lang, item.first),
+                    tr(lang, label),
                     color = color,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Medium,
@@ -710,17 +724,18 @@ fun RoundIcon(image: ImageVector, description: String, onClick: () -> Unit) {
 
 /** A title line over a muted detail line. */
 @Composable
-fun TwoLines(name: String, detail: String, modifier: Modifier = Modifier) {
+fun TwoLines(name: String, detail: String, modifier: Modifier = Modifier, translate: Boolean = true) {
+    val lang = LocalLang.current
     Column(modifier) {
         Text(
-            trMessage(LocalLang.current, name),
+            if (translate) trMessage(lang, name) else name,
             fontSize = 16.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
         Text(
-            trMessage(LocalLang.current, detail),
+            if (translate) trMessage(lang, detail) else detail,
             fontSize = 12.sp,
             lineHeight = 17.sp,
             color = Mist,
