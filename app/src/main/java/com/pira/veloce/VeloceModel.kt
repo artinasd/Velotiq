@@ -28,6 +28,7 @@ data class Delay(
     val busy: Boolean = false,
     val range: String = "",
     val problem: String? = null,
+    val batch: Boolean = false,
 ) {
     val label
         get() =
@@ -69,6 +70,53 @@ internal fun prunePingForProfile(
         src.nodes.map { node -> pingKey(src.id, node.id) }
     }
     return ping.filterKeys { it in valid }
+}
+
+/** Lifecycle state of a subscription or Test All ping batch. */
+enum class PingBatchStatus { RUNNING, COMPLETED, STOPPED }
+
+/** Progress and transient summary state for a batch ping run. */
+data class PingBatchProgress(
+    val status: PingBatchStatus,
+    val completed: Int,
+    val total: Int,
+    val unavailable: Int = 0,
+    val serial: Long = 0L,
+) {
+    val fraction: Float
+        get() = if (total <= 0) 0f else (completed.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+}
+
+internal const val PING_SUMMARY_DURATION_MS = 3500L
+
+internal fun computePingBatchProgress(
+    total: Int,
+    settledUnavailableByKey: Map<String, Boolean>,
+    serial: Long,
+    status: PingBatchStatus = PingBatchStatus.RUNNING,
+): PingBatchProgress {
+    val completed = settledUnavailableByKey.size.coerceAtMost(total)
+    val unavailable = settledUnavailableByKey.values.count { it }.coerceAtMost(completed)
+    return PingBatchProgress(
+        status = status,
+        completed = completed,
+        total = total,
+        unavailable = unavailable,
+        serial = serial,
+    )
+}
+
+internal fun stopPingBatchProgress(progress: PingBatchProgress?): PingBatchProgress? =
+    if (progress != null && progress.status == PingBatchStatus.RUNNING)
+        progress.copy(status = PingBatchStatus.STOPPED)
+    else progress
+
+internal fun pruneSourcePingProgress(
+    progress: Map<String, PingBatchProgress>,
+    profile: Profile,
+): Map<String, PingBatchProgress> {
+    val validIds = profile.sources.mapTo(HashSet()) { it.id }
+    return progress.filterKeys { it in validIds }
 }
 
 /** Outcome phase for the profile refresh modal. */
@@ -127,6 +175,8 @@ data class ScreenState(
     val testing: Boolean = false,
     val testingAll: Boolean = false,
     val testingSources: Set<String> = emptySet(),
+    val allPingProgress: PingBatchProgress? = null,
+    val sourcePingProgress: Map<String, PingBatchProgress> = emptyMap(),
     val update: UpdateState = UpdateState(),
     val core: String = "Loading…",
     val message: String? = null,
@@ -177,6 +227,43 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
         val sourceId: String?,
     )
     private val activeTests = mutableListOf<ActiveTest>()
+    private var allPingSummaryJob: Job? = null
+    private val sourcePingSummaryJobs = mutableMapOf<String, Job>()
+
+    private fun scheduleAllPingSummaryClear(serial: Long) {
+        allPingSummaryJob?.cancel()
+        allPingSummaryJob =
+            viewModelScope.launch {
+                delay(PING_SUMMARY_DURATION_MS)
+                state.update { s ->
+                    if (s.allPingProgress?.serial == serial &&
+                        s.allPingProgress.status != PingBatchStatus.RUNNING
+                    ) s.copy(allPingProgress = null)
+                    else s
+                }
+            }
+    }
+
+    private fun scheduleSourcePingSummaryClear(sourceId: String, serial: Long) {
+        sourcePingSummaryJobs.remove(sourceId)?.cancel()
+        sourcePingSummaryJobs[sourceId] =
+            viewModelScope.launch {
+                delay(PING_SUMMARY_DURATION_MS)
+                state.update { s ->
+                    val cur = s.sourcePingProgress[sourceId]
+                    if (cur?.serial == serial && cur.status != PingBatchStatus.RUNNING)
+                        s.copy(sourcePingProgress = s.sourcePingProgress - sourceId)
+                    else s
+                }
+            }
+    }
+
+    private fun cancelSummaryJobs() {
+        allPingSummaryJob?.cancel()
+        allPingSummaryJob = null
+        sourcePingSummaryJobs.values.forEach { it.cancel() }
+        sourcePingSummaryJobs.clear()
+    }
 
     /** Session (node + start time) the Home ping already ran for. */
     private var homePingKey = ""
@@ -307,7 +394,7 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
     ) {
         val old = state.value
         if (old.locked || old.loading || old.busy) return
-        if (old.testing) stopTesting()
+        if (old.testing) stopTesting(summarize = false)
         if (!allowConnected && Tunnel.live.value.phase != Phase.OFF) {
             message("Disconnect before changing this setting.")
             return
@@ -339,6 +426,12 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
                         ping =
                             if (p.policy != old.profile.policy) emptyMap()
                             else prunePingForProfile(it.ping, p),
+                        allPingProgress =
+                            if (p.policy != old.profile.policy || p.sources.isEmpty()) null
+                            else it.allPingProgress,
+                        sourcePingProgress =
+                            if (p.policy != old.profile.policy) emptyMap()
+                            else pruneSourcePingProgress(it.sourcePingProgress, p),
                     )
                 }
                 after?.invoke()
@@ -932,7 +1025,7 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
         if (targets.isEmpty()) return
         val old = state.value
         if (old.locked || old.loading || old.busy) return
-        if (!silent && old.testing) stopTesting()
+        if (!silent && old.testing) stopTesting(summarize = false)
         if (!silent) {
             state.update {
                 it.copy(
@@ -1203,23 +1296,52 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun stopTesting() {
+    fun stopTesting(summarize: Boolean = true) {
         // Invalidate callbacks before touching the native core: an old run
         // must never update a row belonging to a fresh tap.
+        val wasAllRunning =
+            if (summarize) state.value.allPingProgress?.takeIf { it.status == PingBatchStatus.RUNNING }
+            else null
+        val wasRunningSources =
+            if (summarize) state.value.sourcePingProgress.filterValues { it.status == PingBatchStatus.RUNNING }
+            else emptyMap()
+        if (!summarize) {
+            allPingSummaryJob?.cancel()
+            allPingSummaryJob = null
+            sourcePingSummaryJobs.values.forEach { it.cancel() }
+            sourcePingSummaryJobs.clear()
+        }
         testEpoch.incrementAndGet()
         testOwners.clear()
         val tests = activeTests.toList()
         activeTests.clear()
         tests.forEach { it.job.cancel() }
         state.update { s ->
+            val nextAll =
+                if (summarize) stopPingBatchProgress(s.allPingProgress)
+                else if (s.allPingProgress?.status == PingBatchStatus.RUNNING) null
+                else s.allPingProgress
+            val nextSources =
+                if (summarize)
+                    s.sourcePingProgress.mapValues { (_, p) -> stopPingBatchProgress(p) ?: p }
+                else
+                    s.sourcePingProgress.filterValues { it.status != PingBatchStatus.RUNNING }
             s.copy(
                 testing = false,
                 testingAll = false,
                 testingSources = emptySet(),
+                allPingProgress = nextAll,
+                sourcePingProgress = nextSources,
                 ping = s.ping.mapValues { (_, delay) ->
                     if (delay.busy) Delay(problem = "Stopped") else delay
                 },
             )
+        }
+        if (summarize) {
+            wasAllRunning?.let { scheduleAllPingSummaryClear(it.serial) }
+            wasRunningSources.forEach { (srcId, prog) ->
+                scheduleSourcePingSummaryClear(srcId, prog.serial)
+            }
         }
         Core.stopDelayTest()
     }
@@ -1242,7 +1364,7 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
 
     fun measureSource(source: Source) {
         if (state.value.busy || source.nodes.isEmpty()) return
-        if (state.value.testing) stopTesting()
+        if (state.value.testing) stopTesting(summarize = false)
         measureTargets(source.nodes.map { source.id to it }, all = false, sourceId = source.id)
     }
 
@@ -1250,7 +1372,7 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
         if (state.value.busy) return
         val targets = sources.flatMap { s -> s.nodes.map { s.id to it } }
         if (targets.isEmpty()) return
-        if (state.value.testing) stopTesting()
+        if (state.value.testing) stopTesting(summarize = false)
         measureTargets(targets, all = true, sourceId = null)
     }
 
@@ -1267,6 +1389,7 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
         if (state.value.busy || targets.isEmpty()) return
         val plan = buildPingPlan(targets, state.value.ping)
         if (plan.todo.isEmpty()) return
+        val isBatch = all || sourceId != null
         val epoch = testEpoch.get()
         val serial = testSerial.incrementAndGet()
         val profile = state.value.profile
@@ -1275,6 +1398,15 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
         val dropKeys =
             targets.filter { (_, node) -> VpnProfiles.hasNoDelayTest(node) }
                 .mapTo(HashSet()) { (srcId, node) -> pingKey(srcId, node.id) }
+        val settled =
+            if (isBatch) java.util.concurrent.ConcurrentHashMap<String, Boolean>() else null
+        var completedNormally = false
+        if (all) {
+            allPingSummaryJob?.cancel()
+            allPingSummaryJob = null
+        } else if (sourceId != null) {
+            sourcePingSummaryJobs.remove(sourceId)?.cancel()
+        }
         for (key in plan.targetKeys) testOwners[key] = serial
         lateinit var entry: ActiveTest
         val job =
@@ -1290,14 +1422,43 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
                                          * hiddify-app's proxies page.
                                          */
                                         val delay = parseDelayJson(json)
+                                        val unavail = delay.median == null || delay.median < 0
                                         val keys = plan.keysByNodeId[id].orEmpty()
                                         state.update { st ->
                                             if (testEpoch.get() != epoch) return@update st
-                                            val updates =
-                                                keys.filter { testOwners[it] == serial }
-                                                    .associateWith { delay }
-                                            if (updates.isEmpty()) st
-                                            else st.copy(ping = st.ping + updates)
+                                            val owned = keys.filter { testOwners[it] == serial }
+                                            if (owned.isEmpty()) return@update st
+                                            if (settled != null) {
+                                                for (k in owned) settled[k] = unavail
+                                            }
+                                            val updates = owned.associateWith { delay }
+                                            val nextAll =
+                                                if (all && settled != null && st.allPingProgress?.serial == serial)
+                                                    computePingBatchProgress(
+                                                        plan.targetKeys.size,
+                                                        settled,
+                                                        serial,
+                                                        PingBatchStatus.RUNNING,
+                                                    )
+                                                else st.allPingProgress
+                                            val nextSources =
+                                                if (sourceId != null && settled != null &&
+                                                    st.sourcePingProgress[sourceId]?.serial == serial
+                                                )
+                                                    st.sourcePingProgress + (
+                                                        sourceId to computePingBatchProgress(
+                                                            plan.targetKeys.size,
+                                                            settled,
+                                                            serial,
+                                                            PingBatchStatus.RUNNING,
+                                                        )
+                                                    )
+                                                else st.sourcePingProgress
+                                            st.copy(
+                                                ping = st.ping + updates,
+                                                allPingProgress = nextAll,
+                                                sourcePingProgress = nextSources,
+                                            )
                                         }
                                     }
                                 }
@@ -1308,23 +1469,54 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
                         if (testEpoch.get() != epoch) return@update s
                         val updates = mutableMapOf<String, Delay>()
                         for (node in plan.todo) {
-                            val keys =
-                                plan.keysByNodeId[node.id].orEmpty()
-                                    .filter { testOwners[it] == serial }
-                            if (keys.isEmpty()) continue
+                            val allKeys = plan.keysByNodeId[node.id].orEmpty()
+                            val ownedKeys = allKeys.filter { testOwners[it] == serial }
                             val delay = parseDelayJson(results[node.id])
-                            for (key in keys) updates[key] = delay
+                            val unavail = delay.median == null || delay.median < 0
+                            for (key in ownedKeys) {
+                                updates[key] = delay
+                                if (settled != null) settled[key] = unavail
+                            }
+                            if (settled != null) {
+                                for (key in allKeys) settled.putIfAbsent(key, unavail)
+                            }
                         }
                         if (updates.isEmpty()) s else s.copy(ping = s.ping + updates)
                     }
+                    completedNormally = true
                 } finally {
                     activeTests.remove(entry)
                     state.update { s ->
                         if (testEpoch.get() != epoch) return@update s
+                        val finalStatus =
+                            if (completedNormally) PingBatchStatus.COMPLETED
+                            else PingBatchStatus.STOPPED
+                        val nextAll =
+                            if (all && settled != null)
+                                computePingBatchProgress(
+                                    plan.targetKeys.size,
+                                    settled,
+                                    serial,
+                                    finalStatus,
+                                )
+                            else s.allPingProgress
+                        val nextSources =
+                            if (sourceId != null && settled != null)
+                                s.sourcePingProgress + (
+                                    sourceId to computePingBatchProgress(
+                                        plan.targetKeys.size,
+                                        settled,
+                                        serial,
+                                        finalStatus,
+                                    )
+                                )
+                            else s.sourcePingProgress
                         s.copy(
                             testing = activeTests.isNotEmpty(),
                             testingAll = activeTests.any { t -> t.all },
                             testingSources = activeTests.mapNotNullTo(HashSet()) { t -> t.sourceId },
+                            allPingProgress = nextAll,
+                            sourcePingProgress = nextSources,
                             ping =
                                 s.ping.mapValues { (key, v) ->
                                     if (v.busy && key in plan.targetKeys && testOwners[key] == serial)
@@ -1333,19 +1525,47 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
                                 },
                         )
                     }
+                    if (testEpoch.get() == epoch && isBatch) {
+                        if (all) scheduleAllPingSummaryClear(serial)
+                        else if (sourceId != null) scheduleSourcePingSummaryClear(sourceId, serial)
+                    }
                     for (key in plan.targetKeys) testOwners.remove(key, serial)
                 }
             }
         entry = ActiveTest(job, all = all, sourceId = sourceId)
         activeTests += entry
         state.update { st ->
+            val nextAll =
+                if (all)
+                    PingBatchProgress(
+                        status = PingBatchStatus.RUNNING,
+                        completed = 0,
+                        total = plan.targetKeys.size,
+                        unavailable = 0,
+                        serial = serial,
+                    )
+                else st.allPingProgress
+            val nextSources =
+                if (sourceId != null)
+                    st.sourcePingProgress + (
+                        sourceId to PingBatchProgress(
+                            status = PingBatchStatus.RUNNING,
+                            completed = 0,
+                            total = plan.targetKeys.size,
+                            unavailable = 0,
+                            serial = serial,
+                        )
+                    )
+                else st.sourcePingProgress
             st.copy(
                 testing = activeTests.isNotEmpty(),
                 testingAll = activeTests.any { t -> t.all },
                 testingSources = activeTests.mapNotNullTo(HashSet()) { t -> t.sourceId },
+                allPingProgress = nextAll,
+                sourcePingProgress = nextSources,
                 ping =
                     st.ping.filterKeys { it !in dropKeys } +
-                        plan.targetKeys.associateWith { Delay(busy = true) },
+                        plan.targetKeys.associateWith { Delay(busy = true, batch = isBatch) },
             )
         }
         job.start()
@@ -1354,7 +1574,8 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
     override fun onCleared() {
         activeRefreshCall?.cancel()
         refreshJob?.cancel()
-        if (state.value.testing) stopTesting()
+        cancelSummaryJobs()
+        if (state.value.testing) stopTesting(summarize = false)
         super.onCleared()
     }
 }

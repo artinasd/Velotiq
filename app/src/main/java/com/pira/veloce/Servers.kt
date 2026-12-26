@@ -13,6 +13,14 @@ import android.text.format.DateUtils
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -23,6 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -42,8 +51,11 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -677,13 +689,45 @@ fun Servers(
         item(key = "dashboard", contentType = "dashboard") { dashboard() }
         item(key = "servers", contentType = "serverControls") {
             val lang = LocalLang.current
+            val allProgress = ui.allPingProgress
+            val allRunning = allProgress?.status == PingBatchStatus.RUNNING
             Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    TwoLines(
-                        "Servers",
-                        "${nodes.size} servers in ${p.sources.size} sources",
-                        Modifier.weight(1f),
-                    )
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            trMessage(lang, "Servers"),
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (allProgress != null) {
+                            val subText = formatPingBatchSubtitle(allProgress)
+                            val styledSub = remember(subText, allRunning, palette.separator) {
+                                if (allRunning) AnnotatedString(subText)
+                                else buildStyledMeta(subText, palette.separator)
+                            }
+                            Text(
+                                styledSub,
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp,
+                                color = if (allRunning) palette.testingText else Mist,
+                                fontWeight = if (allRunning) FontWeight.SemiBold else FontWeight.Normal,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+                            )
+                        } else {
+                            Text(
+                                trMessage(lang, "${nodes.size} servers in ${p.sources.size} sources"),
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp,
+                                color = Mist,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                     if (canTestAll) {
                         IconButton(onClick = { fastFirst = !fastFirst }) {
                             Icon(
@@ -692,11 +736,28 @@ fun Servers(
                                 tint = if (fastFirst) tint else Mist,
                             )
                         }
-                        IconButton(onClick = {
-                            if (ui.testingAll) vm.stopTesting() else vm.measureAll(p.sources)
-                        }) {
+                        IconButton(
+                            onClick = {
+                                if (ui.testingAll) vm.stopTesting() else vm.measureAll(p.sources)
+                            },
+                            modifier =
+                                if (ui.testingAll) {
+                                    Modifier.drawBehind {
+                                        val inset = 6.dp.toPx()
+                                        drawRoundRect(
+                                            color = palette.stopActiveBg,
+                                            topLeft = Offset(inset, inset),
+                                            size = Size(
+                                                (size.width - inset * 2f).coerceAtLeast(0f),
+                                                (size.height - inset * 2f).coerceAtLeast(0f),
+                                            ),
+                                            cornerRadius = CornerRadius(10.dp.toPx()),
+                                        )
+                                    }
+                                } else Modifier,
+                        ) {
                             Icon(
-                                if (ui.testingAll) Icons.Outlined.Stop else Icons.Outlined.Speed,
+                                if (ui.testingAll) Icons.Rounded.Stop else Icons.Outlined.Speed,
                                 tr(lang, if (ui.testingAll) "Stop" else "Real Delay"),
                                 tint = tint,
                             )
@@ -735,6 +796,15 @@ fun Servers(
                                 enabled = !ui.busy,
                             )
                     }
+                }
+                if (allRunning && allProgress != null) {
+                    PingProgressBar(
+                        fraction = allProgress.fraction,
+                        motion = p.policy.motion,
+                        trackColor = palette.progressTrack,
+                        fillColor = palette.progressFill,
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp).clip(RoundedCornerShape(1.dp)),
+                    )
                 }
                 if (p.sources.isEmpty()) {
                     CardBox {
@@ -784,6 +854,8 @@ fun Servers(
                     hasBody = hasBody,
                     canTest = canTest,
                     sourceTesting = sourceTesting,
+                    pingProgress = ui.sourcePingProgress[s.id],
+                    motion = p.policy.motion,
                     hasUrl = s.url.isNotEmpty(),
                     busy = ui.busy,
                     palette = palette,
@@ -864,6 +936,7 @@ fun Servers(
                         showDivider = showDivider,
                         delay = ui.ping[pingKey(s.id, node.id)],
                         busy = ui.busy,
+                        motion = p.policy.motion,
                         palette = palette,
                         persianBoldFont = persianBoldFont,
                         emojiFlagFont = emojiFlagFont,
@@ -1205,6 +1278,99 @@ private fun buildStyledMeta(text: String, separatorColor: Color): AnnotatedStrin
         }
     }
 
+internal fun formatPingBatchSubtitle(progress: PingBatchProgress): String =
+    when (progress.status) {
+        PingBatchStatus.RUNNING -> "Testing · ${progress.completed}/${progress.total} checked"
+        PingBatchStatus.COMPLETED -> "${progress.completed} checked · ${progress.unavailable} unavailable"
+        PingBatchStatus.STOPPED -> "Stopped · ${progress.completed}/${progress.total} checked"
+    }
+
+@Composable
+private fun PingActivityRing(
+    motion: Boolean,
+    trackColor: Color,
+    arcColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    val rotation =
+        if (motion) {
+            val transition = rememberInfiniteTransition(label = "pingPendingRing")
+            transition.animateFloat(
+                initialValue = 0f,
+                targetValue = 360f,
+                animationSpec =
+                    infiniteRepeatable(
+                        animation = tween(durationMillis = 1350, easing = LinearEasing),
+                        repeatMode = RepeatMode.Restart,
+                    ),
+                label = "pingPendingRotation",
+            ).value
+        } else {
+            0f
+        }
+    Canvas(modifier.size(9.dp)) {
+        val strokePx = 1.5.dp.toPx()
+        val inset = strokePx / 2f
+        val diameter = (size.minDimension - strokePx).coerceAtLeast(0f)
+        drawArc(
+            color = trackColor,
+            startAngle = 0f,
+            sweepAngle = 360f,
+            useCenter = false,
+            topLeft = Offset(inset, inset),
+            size = Size(diameter, diameter),
+            style = Stroke(width = strokePx),
+        )
+        drawArc(
+            color = arcColor,
+            startAngle = -90f + rotation,
+            sweepAngle = 180f,
+            useCenter = false,
+            topLeft = Offset(inset, inset),
+            size = Size(diameter, diameter),
+            style = Stroke(width = strokePx, cap = StrokeCap.Round),
+        )
+    }
+}
+
+@Composable
+private fun PingProgressBar(
+    fraction: Float,
+    motion: Boolean,
+    trackColor: Color,
+    fillColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    val clamped = fraction.coerceIn(0f, 1f)
+    val displayed =
+        if (motion) {
+            animateFloatAsState(
+                targetValue = clamped,
+                animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
+                label = "pingProgress",
+            ).value
+        } else {
+            clamped
+        }
+    val layoutDirection = LocalLayoutDirection.current
+    Canvas(
+        modifier
+            .height(2.dp)
+            .semantics { progressBarRangeInfo = ProgressBarRangeInfo(clamped, 0f..1f) }
+    ) {
+        drawRect(color = trackColor, size = size)
+        val fillW = size.width * displayed
+        if (fillW > 0f) {
+            val startX = if (layoutDirection == LayoutDirection.Rtl) size.width - fillW else 0f
+            drawRect(
+                color = fillColor,
+                topLeft = Offset(startX, 0f),
+                size = Size(fillW, size.height),
+            )
+        }
+    }
+}
+
 private data class ServerListPalette(
     val cardOutline: Color,
     val headerDivider: Color,
@@ -1224,6 +1390,12 @@ private data class ServerListPalette(
     val fast: Color,
     val moderate: Color,
     val slow: Color,
+    val testingText: Color,
+    val stopActiveBg: Color,
+    val progressTrack: Color,
+    val progressFill: Color,
+    val ringTrack: Color,
+    val ringArc: Color,
 )
 
 @Composable
@@ -1305,6 +1477,32 @@ private fun serverListPalette(): ServerListPalette {
             fast = if (!isDark) Color(0xff206847) else Color(0xff86efac),
             moderate = if (!isDark) Color(0xff825818) else Color(0xfffde047),
             slow = if (!isDark) Color(0xffa2374a) else Color(0xffff8585),
+            testingText =
+                when {
+                    isDefaultLightBlue -> Color(0xff234da8)
+                    !isDark -> accent.copy(alpha = 0.85f).compositeOver(Ice)
+                    else -> accent
+                },
+            stopActiveBg =
+                when {
+                    isDefaultLightBlue -> Color(0xffe3ebfe)
+                    !isDark -> accent.copy(alpha = 0.14f).compositeOver(Panel)
+                    else -> accent.copy(alpha = 0.20f).compositeOver(Panel)
+                },
+            progressTrack =
+                when {
+                    isDefaultLightBlue -> Color(0xffdce5f8)
+                    !isDark -> accent.copy(alpha = 0.16f).compositeOver(Line)
+                    else -> accent.copy(alpha = 0.18f).compositeOver(Line)
+                },
+            progressFill = if (isDefaultLightBlue) Color(0xff3764df) else accent,
+            ringTrack =
+                when {
+                    isDefaultLightBlue -> Color(0xffd5e0fa)
+                    !isDark -> accent.copy(alpha = 0.24f).compositeOver(Panel)
+                    else -> accent.copy(alpha = 0.26f).compositeOver(Panel)
+                },
+            ringArc = if (isDefaultLightBlue) Color(0xff3764df) else accent,
         )
     }
 }
@@ -1398,6 +1596,8 @@ private fun SubscriptionHeader(
     hasBody: Boolean,
     canTest: Boolean,
     sourceTesting: Boolean,
+    pingProgress: PingBatchProgress?,
+    motion: Boolean,
     hasUrl: Boolean,
     busy: Boolean,
     palette: ServerListPalette,
@@ -1410,16 +1610,20 @@ private fun SubscriptionHeader(
     menuContent: @Composable ColumnScope.(() -> Unit) -> Unit,
 ) {
     val lang = LocalLang.current
+    val layoutDirection = LocalLayoutDirection.current
+    val isBatchRunning = pingProgress?.status == PingBatchStatus.RUNNING
     val shape =
         if (hasBody) RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
         else RoundedCornerShape(18.dp)
     val styledTitle = remember(title, persianBoldFont, emojiFlagFont) {
         buildStyledServerTitle(title, persianBoldFont, emojiFlagFont)
     }
-    val styledMeta = remember(meta, palette.separator) {
-        buildStyledMeta(meta, palette.separator)
+    val subtitleText = pingProgress?.let(::formatPingBatchSubtitle) ?: meta
+    val styledMeta = remember(subtitleText, isBatchRunning, palette.separator) {
+        if (isBatchRunning) AnnotatedString(subtitleText)
+        else buildStyledMeta(subtitleText, palette.separator)
     }
-    Row(
+    Box(
         Modifier.fillMaxWidth()
             .padding(start = 14.dp, end = 14.dp, top = 8.dp)
             .clip(shape)
@@ -1430,122 +1634,171 @@ private fun SubscriptionHeader(
             .subscriptionCardBorder(
                 part = if (hasBody) CardBorderPart.TOP else CardBorderPart.FULL,
                 outline = palette.cardOutline,
-                bottomDivider = if (hasBody) palette.headerDivider else null,
-            )
-            .heightIn(min = 54.dp)
-            .padding(start = 8.dp, end = 3.dp),
-        verticalAlignment = Alignment.CenterVertically,
+                bottomDivider = if (hasBody && !isBatchRunning) palette.headerDivider else null,
+            ),
     ) {
         Row(
-            Modifier.weight(1f)
-                .clip(RoundedCornerShape(9.dp))
-                .toggleable(value = expanded, onValueChange = onToggle)
-                .heightIn(min = 48.dp)
-                .padding(start = 1.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
+            Modifier.fillMaxWidth()
+                .heightIn(min = 54.dp)
+                .padding(start = 8.dp, end = 3.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
-            Icon(
-                if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                null,
-                tint = tint,
-                modifier = Modifier.size(18.dp),
-            )
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    styledTitle,
-                    fontSize = 15.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    lineHeight = 20.sp,
-                    color = Ice,
+            Row(
+                Modifier.weight(1f)
+                    .clip(RoundedCornerShape(9.dp))
+                    .toggleable(value = expanded, onValueChange = onToggle)
+                    .heightIn(min = 48.dp)
+                    .padding(start = 1.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                Icon(
+                    if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                    null,
+                    tint = tint,
+                    modifier = Modifier.size(18.dp),
                 )
-                Text(
-                    styledMeta,
-                    fontSize = 11.5.sp,
-                    lineHeight = 15.sp,
-                    color = palette.detail,
-                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        styledTitle,
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        lineHeight = 20.sp,
+                        color = Ice,
+                    )
+                    Text(
+                        styledMeta,
+                        fontSize = 11.5.sp,
+                        fontWeight = if (isBatchRunning) FontWeight.SemiBold else FontWeight.Normal,
+                        lineHeight = 15.sp,
+                        color = if (isBatchRunning) palette.testingText else palette.detail,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+                    )
+                }
             }
-        }
-        Row(Modifier.height(48.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (canTest || hasUrl) {
-                Row(
-                    Modifier.drawBehind {
-                        val insetX = 5.dp.toPx()
-                        val insetY = 9.dp.toPx()
-                        val strokePx = 1.dp.toPx()
-                        val half = strokePx / 2f
-                        val pillLeft = insetX
-                        val pillTop = insetY
-                        val pillW = (size.width - insetX * 2f).coerceAtLeast(0f)
-                        val pillH = (size.height - insetY * 2f).coerceAtLeast(0f)
-                        val cr = CornerRadius(10.dp.toPx())
-                        val pillFill =
-                            Brush.verticalGradient(
-                                colors = listOf(palette.toolbarPillTop, palette.toolbarPillBottom),
-                                startY = pillTop,
-                                endY = pillTop + pillH,
-                            )
-                        drawRoundRect(
-                            brush = pillFill,
-                            topLeft = Offset(pillLeft, pillTop),
-                            size = Size(pillW, pillH),
-                            cornerRadius = cr,
-                        )
-                        drawLine(
-                            color = palette.toolbarPillHighlight,
-                            start = Offset(pillLeft + 10.dp.toPx(), pillTop + strokePx),
-                            end = Offset(pillLeft + pillW - 10.dp.toPx(), pillTop + strokePx),
-                            strokeWidth = strokePx,
-                        )
-                        drawRoundRect(
-                            color = palette.toolbarPillBorder,
-                            topLeft = Offset(pillLeft + half, pillTop + half),
-                            size = Size((pillW - strokePx).coerceAtLeast(0f), (pillH - strokePx).coerceAtLeast(0f)),
-                            cornerRadius = CornerRadius(10.dp.toPx() - half),
-                            style = Stroke(strokePx),
-                        )
-                        if (canTest && hasUrl) {
-                            val divInsetY = 17.dp.toPx()
+            Row(Modifier.height(48.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (canTest || hasUrl) {
+                    Row(
+                        Modifier.drawBehind {
+                            val insetX = 5.dp.toPx()
+                            val insetY = 9.dp.toPx()
+                            val strokePx = 1.dp.toPx()
+                            val half = strokePx / 2f
+                            val pillLeft = insetX
+                            val pillTop = insetY
+                            val pillW = (size.width - insetX * 2f).coerceAtLeast(0f)
+                            val pillH = (size.height - insetY * 2f).coerceAtLeast(0f)
+                            val cr = CornerRadius(10.dp.toPx())
                             val cx = size.width / 2f
+                            val pillFill =
+                                Brush.verticalGradient(
+                                    colors = listOf(palette.toolbarPillTop, palette.toolbarPillBottom),
+                                    startY = pillTop,
+                                    endY = pillTop + pillH,
+                                )
+                            drawRoundRect(
+                                brush = pillFill,
+                                topLeft = Offset(pillLeft, pillTop),
+                                size = Size(pillW, pillH),
+                                cornerRadius = cr,
+                            )
+                            if (sourceTesting && canTest) {
+                                val pillPath = Path().apply {
+                                    addRoundRect(
+                                        androidx.compose.ui.geometry.RoundRect(
+                                            left = pillLeft,
+                                            top = pillTop,
+                                            right = pillLeft + pillW,
+                                            bottom = pillTop + pillH,
+                                            cornerRadius = cr,
+                                        )
+                                    )
+                                }
+                                clipPath(pillPath) {
+                                    if (hasUrl) {
+                                        val isRtl = layoutDirection == LayoutDirection.Rtl
+                                        val activeLeft = if (isRtl) cx else pillLeft
+                                        val activeW =
+                                            (if (isRtl) pillLeft + pillW - cx else cx - pillLeft)
+                                                .coerceAtLeast(0f)
+                                        drawRect(
+                                            color = palette.stopActiveBg,
+                                            topLeft = Offset(activeLeft, pillTop),
+                                            size = Size(activeW, pillH),
+                                        )
+                                    } else {
+                                        drawRect(
+                                            color = palette.stopActiveBg,
+                                            topLeft = Offset(pillLeft, pillTop),
+                                            size = Size(pillW, pillH),
+                                        )
+                                    }
+                                }
+                            }
                             drawLine(
-                                color = palette.toolbarPillDivider,
-                                start = Offset(cx, divInsetY),
-                                end = Offset(cx, size.height - divInsetY),
+                                color = palette.toolbarPillHighlight,
+                                start = Offset(pillLeft + 10.dp.toPx(), pillTop + strokePx),
+                                end = Offset(pillLeft + pillW - 10.dp.toPx(), pillTop + strokePx),
                                 strokeWidth = strokePx,
                             )
-                        }
-                    },
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (canTest) {
-                        IconButton(onClick = onTest, modifier = Modifier.size(48.dp)) {
-                            Icon(
-                                if (sourceTesting) Icons.Outlined.Stop else Icons.Outlined.Speed,
-                                tr(lang, if (sourceTesting) "Stop" else "Real Delay"),
-                                tint = tint,
-                                modifier = Modifier.size(19.dp),
+                            drawRoundRect(
+                                color = palette.toolbarPillBorder,
+                                topLeft = Offset(pillLeft + half, pillTop + half),
+                                size = Size((pillW - strokePx).coerceAtLeast(0f), (pillH - strokePx).coerceAtLeast(0f)),
+                                cornerRadius = CornerRadius(10.dp.toPx() - half),
+                                style = Stroke(strokePx),
                             )
+                            if (canTest && hasUrl) {
+                                val divInsetY = 17.dp.toPx()
+                                drawLine(
+                                    color = palette.toolbarPillDivider,
+                                    start = Offset(cx, divInsetY),
+                                    end = Offset(cx, size.height - divInsetY),
+                                    strokeWidth = strokePx,
+                                )
+                            }
+                        },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (canTest) {
+                            IconButton(onClick = onTest, modifier = Modifier.size(48.dp)) {
+                                Icon(
+                                    if (sourceTesting) Icons.Rounded.Stop else Icons.Outlined.Speed,
+                                    tr(lang, if (sourceTesting) "Stop" else "Real Delay"),
+                                    tint = tint,
+                                    modifier = Modifier.size(19.dp),
+                                )
+                            }
                         }
-                    }
-                    if (hasUrl) {
-                        IconButton(
-                            onClick = onRefresh,
-                            enabled = !busy,
-                            modifier = Modifier.size(48.dp),
-                        ) {
-                            Icon(
-                                Icons.Outlined.Refresh,
-                                refreshLabel,
-                                tint = if (!busy) tint else palette.detail.copy(alpha = 0.45f),
-                                modifier = Modifier.size(19.dp),
-                            )
+                        if (hasUrl) {
+                            IconButton(
+                                onClick = onRefresh,
+                                enabled = !busy,
+                                modifier = Modifier.size(48.dp),
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Refresh,
+                                    refreshLabel,
+                                    tint = if (!busy) tint else palette.detail.copy(alpha = 0.45f),
+                                    modifier = Modifier.size(19.dp),
+                                )
+                            }
                         }
                     }
                 }
+                ServerActions(iconTint = palette.detail, iconSize = 19.dp, content = menuContent)
             }
-            ServerActions(iconTint = palette.detail, iconSize = 19.dp, content = menuContent)
+        }
+        if (isBatchRunning && pingProgress != null) {
+            PingProgressBar(
+                fraction = pingProgress.fraction,
+                motion = motion,
+                trackColor = palette.progressTrack,
+                fillColor = palette.progressFill,
+                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 1.dp),
+            )
         }
     }
 }
@@ -1581,6 +1834,7 @@ private fun ServerRow(
     showDivider: Boolean,
     delay: Delay?,
     busy: Boolean,
+    motion: Boolean,
     palette: ServerListPalette,
     persianBoldFont: FontFamily?,
     emojiFlagFont: FontFamily?,
@@ -1683,7 +1937,38 @@ private fun ServerRow(
                         style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
                     )
                 }
-                if (ping == null) {
+                val isBusy = canTest && delay?.busy == true
+                if (isBusy && delay.batch) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        PingActivityRing(
+                            motion = motion,
+                            trackColor = palette.ringTrack,
+                            arcColor = palette.ringArc,
+                        )
+                        Text(
+                            text = tr(lang, "Pending"),
+                            color = palette.testingText,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            lineHeight = 16.sp,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                } else if (isBusy) {
+                    Text(
+                        text = tr(lang, "Testing…"),
+                        color = palette.testingText,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        lineHeight = 16.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                } else if (ping == null) {
                     Text(
                         text = "n/a",
                         color = palette.secondary,
@@ -1740,6 +2025,7 @@ private fun ServerRow(
                                 menuOpen = false
                                 onTest()
                             },
+                            enabled = delay?.busy != true,
                         )
                 }
             }
@@ -1790,6 +2076,8 @@ private fun SubscriptionListPreview() {
                     hasBody = true,
                     canTest = true,
                     sourceTesting = false,
+                    pingProgress = null,
+                    motion = true,
                     hasUrl = true,
                     busy = false,
                     palette = palette,
@@ -1812,6 +2100,88 @@ private fun SubscriptionListPreview() {
                         showDivider = showDivider,
                         delay = ping?.let { Delay(median = it, success = 1) },
                         busy = false,
+                        motion = true,
+                        palette = palette,
+                        persianBoldFont = persianFont,
+                        emojiFlagFont = flagFont,
+                        onSelect = {},
+                        onEdit = {},
+                        onTest = {},
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Preview(showBackground = true, backgroundColor = 0xffe9edf6, widthDp = 366, heightDp = 640)
+@Composable
+private fun SubscriptionBatchPingPreview() {
+    val accent = lightAccents[DEFAULT_ACCENT]
+    val sampleRows = listOf(
+        Triple(Node("1", "اشتراک ویژه 🏅 | کانال آرتیک: @ArtiqVPN", "vless", "", 80, "{}"), "VLESS · 80 · Plain", Delay(problem = "Failed")),
+        Triple(Node("2", "🇩🇪 Germany", "vless", "", 65409, "{}"), "VLESS · 65409", Delay(median = 128, success = 1)),
+        Triple(Node("3", "🇩🇪 Germany2", "vless", "", 52366, "{}"), "VLESS · 52366", Delay(median = 426, success = 1)),
+        Triple(Node("4", "🇩🇪 Germany3", "vless", "", 57766, "{}"), "VLESS · 57766", Delay(busy = true, batch = true)),
+        Triple(Node("5", "🇫🇷 France", "vless", "", 9742, "{}"), "VLESS · 9742", Delay(median = 172, success = 1)),
+        Triple(Node("6", "🇺🇸 USA", "vless", "", 12747, "{}"), "VLESS · 12747", Delay(busy = true, batch = true)),
+        Triple(Node("7", "🇩🇪 CDN - Germany 1", "vless", "", 2083, "{}"), "VLESS · 2083", Delay(busy = true, batch = true)),
+        Triple(Node("8", "🇩🇪 CDN - Germany 2", "vless", "", 2083, "{}"), "VLESS · 2083", Delay(busy = true)),
+    )
+    MaterialTheme(
+        colorScheme = lightColorScheme(
+            primary = accent,
+            onPrimary = Color.White,
+            background = Color(0xffe9edf6),
+            surface = Color.White,
+            onBackground = Color(0xff141826),
+            onSurface = Color(0xff141826),
+        )
+    ) {
+        CompositionLocalProvider(LocalContentColor provides Color(0xff141826)) {
+            val palette = serverListPalette()
+            val ctx = LocalContext.current
+            val persianFont = serverListVazirmatnBold(ctx)
+            val flagFont = serverListFlagFont(ctx)
+            Column(Modifier.fillMaxSize().background(Color(0xffe9edf6)).padding(vertical = 8.dp)) {
+                SubscriptionHeader(
+                    title = "ArtiqVPN | UL",
+                    meta = "8 servers · 4 hours ago",
+                    expanded = true,
+                    hasBody = true,
+                    canTest = true,
+                    sourceTesting = true,
+                    pingProgress = PingBatchProgress(
+                        status = PingBatchStatus.RUNNING,
+                        completed = 4,
+                        total = 8,
+                        unavailable = 1,
+                        serial = 1L,
+                    ),
+                    motion = false,
+                    hasUrl = true,
+                    busy = false,
+                    palette = palette,
+                    persianBoldFont = persianFont,
+                    emojiFlagFont = flagFont,
+                    onToggle = {},
+                    onTest = {},
+                    onRefresh = {},
+                    refreshLabel = "Refresh",
+                ) {}
+                sampleRows.forEachIndexed { index, (node, detail, delay) ->
+                    val isSelected = node.id == "2"
+                    val last = index == sampleRows.lastIndex
+                    val showDivider = !last && !isSelected && sampleRows[index + 1].first.id != "2"
+                    ServerRow(
+                        n = node,
+                        label = ServerRowLabel(node.name, detail, canTest = true),
+                        isSelected = isSelected,
+                        last = last,
+                        showDivider = showDivider,
+                        delay = delay,
+                        busy = false,
+                        motion = false,
                         palette = palette,
                         persianBoldFont = persianFont,
                         emojiFlagFont = flagFont,
