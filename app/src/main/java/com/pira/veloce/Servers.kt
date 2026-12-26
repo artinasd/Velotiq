@@ -216,6 +216,7 @@ fun ImportDialog(
     var aether by remember { mutableStateOf(AetherSettings()) }
     var aetherError by remember { mutableStateOf("") }
     var vpn by remember { mutableStateOf(VpnSettings()) }
+    var vpnChain by remember { mutableStateOf(ChainSettings()) }
     var vpnError by remember { mutableStateOf("") }
     var psiphon by remember { mutableStateOf(PsiphonSettings()) }
     var psiphonError by remember { mutableStateOf("") }
@@ -385,12 +386,19 @@ fun ImportDialog(
                     onNewName = { newLocalName = it },
                 )
             if (mode == 3) {
-                AetherForm(aether, { aether = it; aetherError = "" }, enabled = !busy)
+                AetherForm(
+                    aether, { aether = it; aetherError = "" },
+                    enabled = !busy, profile = profile,
+                )
                 if (aetherError.isNotEmpty())
                     Text(trMessage(LocalLang.current, aetherError), color = Coral)
             }
             if (mode == 4) {
-                VpnForm(vpn, { vpn = it; vpnError = "" }, enabled = !busy)
+                VpnForm(
+                    vpn, { vpn = it; vpnError = "" }, enabled = !busy,
+                    profile = profile, chain = vpnChain,
+                    setChain = { vpnChain = it; vpnError = "" },
+                )
                 if (vpnError.isNotEmpty())
                     Text(trMessage(LocalLang.current, vpnError), color = Coral)
             }
@@ -556,7 +564,7 @@ fun ImportDialog(
                         4 -> {
                             val problem = VpnProfiles.error(vpn)
                             if (problem.isNotEmpty()) vpnError = problem
-                            else vm.saveVpn(name, vpn, null, null, localId, newLocalName)
+                            else vm.saveVpn(name, vpn, null, null, localId, newLocalName, vpnChain)
                         }
                         5 -> {
                             val problem = Psiphon.error(psiphon)

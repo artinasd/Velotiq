@@ -16,6 +16,39 @@ Versions follow [Semantic Versioning](https://semver.org).
 
 ---
 
+## [1.0.61] - 2026-12-27
+
+### Added
+- **Universal two-hop chaining**: every config can now carry one
+  optional second hop, chosen in its own add/edit form with
+  **Alone as the default** — manual protocols and endpoints, the
+  VPN endpoint form and the Aether form get a Chain select box
+  (Alone / this config after the other / this config before the
+  other) with a partner picker over every other saved config that
+  runs alone (all protocols and endpoints plus Aether, Psiphon
+  and Tor profiles). Psiphon/Tor partner pickers also accept the
+  other special profiles where the wiring supports it. Aether as
+  the exit after a server/Tor dials through the first hop with
+  the Aether core's `--upstream`; Aether↔Aether and WireGuard /
+  classic-Gool Aether exits are refused in the form with the
+  reason, and an imported `detour` is never silently overwritten.
+  Chained configs delay-test individually through both hops
+  (Tor chains have no delay test, like Tor profiles); bulk
+  testing is unchanged. Details and limits:
+  [docs/Chaining.md](docs/Chaining.md).
+
+### Fixed
+- **Routing reset/update**: the core settings now always carry
+  the route-rule list, even when empty, so deleting every rule or
+  resetting routing really clears the old rules from the running
+  core (an absent key kept them live). Routing/Settings autosave
+  queues behind an in-flight save instead of dropping the edit,
+  flushes when leaving the screen, and Reset saves the default
+  explicitly right away. A routing change while connected still
+  reconnects by itself.
+
+---
+
 ## [1.0.60] - 2026-12-27
 
 ### Fixed

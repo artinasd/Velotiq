@@ -146,6 +146,16 @@ fun Routing(ui: ScreenState, vm: VeloceModel, openApps: () -> Unit) {
             vm.save(d) {}
         }
     }
+    /*
+     * Flush a pending autosave when leaving the screen inside the
+     * debounce window; vm.save queues behind an in-flight save
+     * instead of dropping the edit.
+     */
+    val latestD by rememberUpdatedState(d)
+    val latestP by rememberUpdatedState(p)
+    DisposableEffect(Unit) {
+        onDispose { if (latestD != latestP) vm.save(latestD) {} }
+    }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -267,7 +277,15 @@ fun Routing(ui: ScreenState, vm: VeloceModel, openApps: () -> Unit) {
             }
         }
         LanShareCard(d) { d = it }
-        Save(ui, d != p) { d = Policy(language = d.language, accent = d.accent, theme = d.theme) }
+        Save(ui, d != p) {
+            // Reset saves the default explicitly right away (queued
+            // behind any in-flight autosave), never only via the
+            // debounce effect.
+            val reset =
+                Policy(language = d.language, accent = d.accent, theme = d.theme)
+            d = reset
+            vm.save(reset) {}
+        }
         Spacer(Modifier.height(12.dp))
     }
 }
@@ -418,6 +436,16 @@ fun Settings(ui: ScreenState, vm: VeloceModel) {
             kotlinx.coroutines.delay(600)
             vm.save(d) {}
         }
+    }
+    /*
+     * Flush a pending autosave when leaving the screen inside the
+     * debounce window; vm.save queues behind an in-flight save
+     * instead of dropping the edit.
+     */
+    val latestD by rememberUpdatedState(d)
+    val latestP by rememberUpdatedState(p)
+    DisposableEffect(Unit) {
+        onDispose { if (latestD != latestP) vm.save(latestD) {} }
     }
     var mtuText by remember(p) { mutableStateOf(p.mtu.toString()) }
     val presets =
@@ -955,7 +983,15 @@ fun Settings(ui: ScreenState, vm: VeloceModel) {
             }
             Toggle("Motion", "Animate the home screen", d.motion) { d = d.copy(motion = it) }
         }
-        Save(ui, d != p) { d = Policy(language = d.language, accent = d.accent, theme = d.theme) }
+        Save(ui, d != p) {
+            // Reset saves the default explicitly right away (queued
+            // behind any in-flight autosave), never only via the
+            // debounce effect.
+            val reset =
+                Policy(language = d.language, accent = d.accent, theme = d.theme)
+            d = reset
+            vm.save(reset) {}
+        }
         Text(
             tr(
                 LocalLang.current,

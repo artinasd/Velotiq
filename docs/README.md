@@ -22,6 +22,7 @@ jump straight to the guide you need.
 | Guide | What it covers |
 | --- | --- |
 | [Getting Started](Getting-Started.md) | Install, import a subscription or link, first connection, switching servers |
+| [Universal chaining](Chaining.md) | Two-hop chains for every config, Alone by default, directions, wiring and limits |
 | [Profiles and subscriptions](Profiles.md) | Every import format, protocol coverage, manual servers, deep links |
 | [Region Routing](Region-Routing.md) | Iran, China, Russia, Afghanistan, Indonesia, Turkey, Brazil and Other regions; Off / Automatic / Custom modes, GeoSite and GeoIP lists, local DNS for regional domains |
 | [DNS](DNS.md) | Resolver, bootstrap DNS, FakeDNS, direct DNS and IP strategy |

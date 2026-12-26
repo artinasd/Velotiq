@@ -174,7 +174,15 @@ private fun VpnToggle(
 
 /** The VPN endpoint profile form fields (file header). */
 @Composable
-fun VpnForm(value: VpnSettings, set: (VpnSettings) -> Unit, enabled: Boolean = true) {
+fun VpnForm(
+    value: VpnSettings,
+    set: (VpnSettings) -> Unit,
+    enabled: Boolean = true,
+    profile: Profile? = null,
+    selfId: String = "",
+    chain: ChainSettings = ChainSettings(),
+    setChain: ((ChainSettings) -> Unit)? = null,
+) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(
             tr(
@@ -566,6 +574,8 @@ fun VpnForm(value: VpnSettings, set: (VpnSettings) -> Unit, enabled: Boolean = t
                 }
                 Switch(value.insecure, onCheckedChange = null, enabled = enabled)
             }
+        if (profile != null && setChain != null)
+            ChainPick(chain, profile, selfId, enabled) { setChain(it) }
     }
 }
 
@@ -578,12 +588,16 @@ fun VpnDialog(
     busy: Boolean,
     source: Source,
     node: Node,
+    profile: Profile,
     vm: VeloceModel,
     dismiss: () -> Unit,
 ) {
     var name by remember(source.id, node.id) { mutableStateOf(node.name) }
     var settings by remember(source.id, node.id) {
         mutableStateOf(VpnProfiles.settingsOf(node))
+    }
+    var chain by remember(source.id, node.id) {
+        mutableStateOf(Chain.of(node))
     }
     var error by remember { mutableStateOf("") }
     Dialog(
@@ -616,7 +630,11 @@ fun VpnDialog(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Input(name, { name = it.take(60) }, "Name (optional)")
-                VpnForm(settings, { settings = it; error = "" }, enabled = !busy)
+                VpnForm(
+                    settings, { settings = it; error = "" },
+                    enabled = !busy, profile = profile, selfId = node.id,
+                    chain = chain, setChain = { chain = it; error = "" },
+                )
             }
             if (error.isNotEmpty())
                 Text(trMessage(LocalLang.current, error), color = Coral)
@@ -626,7 +644,7 @@ fun VpnDialog(
                 onClick = {
                     val problem = VpnProfiles.error(settings)
                     if (problem.isNotEmpty()) error = problem
-                    else vm.saveVpn(name, settings, source, node, null, "")
+                    else vm.saveVpn(name, settings, source, node, null, "", chain)
                 },
             ) {
                 Text(tr(LocalLang.current, if (busy) "Checking…" else "Save changes"))

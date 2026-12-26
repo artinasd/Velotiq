@@ -534,10 +534,10 @@ fun Veloce(vm: VeloceModel) {
                     editingNode = null
                 }
             editingAether?.let { (src, node) ->
-                AetherDialog(ui.busy, src, node, vm) { editingAether = null }
+                AetherDialog(ui.busy, src, node, ui.profile, vm) { editingAether = null }
             }
             editingVpn?.let { (src, node) ->
-                VpnDialog(ui.busy, src, node, vm) { editingVpn = null }
+                VpnDialog(ui.busy, src, node, ui.profile, vm) { editingVpn = null }
             }
             editingPsiphon?.let { (src, node) ->
                 PsiphonDialog(ui.busy, src, node, ui.profile, vm) {

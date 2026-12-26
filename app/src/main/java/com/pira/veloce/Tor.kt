@@ -19,8 +19,10 @@
  *   server-after -> Tor -> chosen sing-box server (any protocol)
  *   tor-after    -> chosen sing-box server -> Tor
  *   tor-aether   -> Aether (WARP) -> Tor
- * Aether-after-Tor is not offered: the Aether child process cannot
- * dial its gateway through Tor in this build.
+ * Since 1.0.61 server-after also accepts a Psiphon profile as
+ * the exit and an Aether profile as the exit (Aether dials its
+ * gateway through Tor with --upstream, see Chain.kt), and
+ * tor-after also accepts a Psiphon profile as the first hop.
  */
 package com.pira.veloce
 

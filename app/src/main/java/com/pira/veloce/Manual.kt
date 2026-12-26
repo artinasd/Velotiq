@@ -507,6 +507,17 @@ fun ManualDialog(
     var code by remember { mutableStateOf(kind == "config") }
     var showAll by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
+    /*
+     * Universal chain, default Alone. Editing pre-fills the saved
+     * _chain; a native config and the Psiphon/Tor/Aether raw types
+     * (which carry their own direction) show no chain picker.
+     */
+    var chain by remember(previous, previousNode) {
+        mutableStateOf(
+            (previousNode ?: previous?.nodes?.firstOrNull())
+                ?.let { Chain.of(it) } ?: ChainSettings()
+        )
+    }
     val invalid = remember { mutableStateMapOf<String, String>() }
     val scroll = rememberScrollState()
     fun reset(k: String, type: String) {
@@ -815,6 +826,16 @@ fun ManualDialog(
                     Text(tr(LocalLang.current, "Pin the host key to verify the server identity."), color = Violet)
                 if (protocol == "naive")
                     Text(tr(LocalLang.current, "NaiveProxy requires a Cronet-enabled build."), color = Violet)
+                if (kind != "config" &&
+                    protocol !in setOf("psiphon", "tor", "aether", "")
+                )
+                    ChainPick(
+                        chain,
+                        profile,
+                        (previousNode ?: previous?.nodes?.firstOrNull())
+                            ?.id.orEmpty(),
+                        enabled = !busy,
+                    ) { chain = it; error = "" }
                 if (protocol in setOf("bond", "tunnel_client", "xray"))
                     Text(
                         tr(
@@ -850,6 +871,12 @@ fun ManualDialog(
                                 previousNode,
                                 localId,
                                 newLocalName,
+                                if (activeKind == "config" ||
+                                    doc.optString("type") in
+                                        setOf("psiphon", "tor", "aether")
+                                )
+                                    ChainSettings()
+                                else chain,
                             )
                     }
                 },

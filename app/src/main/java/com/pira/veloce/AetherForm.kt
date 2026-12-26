@@ -150,7 +150,13 @@ private fun AetherToggle(
 
 /** The Aether profile form fields (see the file header). */
 @Composable
-fun AetherForm(value: AetherSettings, set: (AetherSettings) -> Unit, enabled: Boolean = true) {
+fun AetherForm(
+    value: AetherSettings,
+    set: (AetherSettings) -> Unit,
+    enabled: Boolean = true,
+    profile: Profile? = null,
+    selfId: String = "",
+) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val unavailable = remember { Aether.unavailableReason(ctx) }
@@ -400,6 +406,27 @@ fun AetherForm(value: AetherSettings, set: (AetherSettings) -> Unit, enabled: Bo
             Text(trMessage(LocalLang.current, note), color = tint, fontSize = 13.sp)
         if (error.isNotEmpty())
             Text(trMessage(LocalLang.current, error), color = Coral, fontSize = 13.sp)
+        if (profile != null)
+            ChainPick(
+                ChainSettings(
+                    value.chainMode,
+                    value.chainPartnerId,
+                    value.chainPartnerName,
+                ),
+                profile,
+                selfId,
+                enabled = usable,
+                selfIsAether = true,
+                selfAetherProtocol = value.protocol,
+            ) { picked ->
+                set(
+                    value.copy(
+                        chainMode = picked.mode,
+                        chainPartnerId = picked.partnerId,
+                        chainPartnerName = picked.partnerName,
+                    )
+                )
+            }
         Text(
             tr(LocalLang.current, "Settings apply on reconnect."),
             color = Mist,
@@ -417,6 +444,7 @@ fun AetherDialog(
     busy: Boolean,
     source: Source,
     node: Node,
+    profile: Profile,
     vm: VeloceModel,
     dismiss: () -> Unit,
 ) {
@@ -455,7 +483,10 @@ fun AetherDialog(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Input(name, { name = it.take(60) }, "Name (optional)")
-                AetherForm(settings, { settings = it; error = "" }, enabled = !busy)
+                AetherForm(
+                    settings, { settings = it; error = "" },
+                    enabled = !busy, profile = profile, selfId = node.id,
+                )
             }
             if (error.isNotEmpty())
                 Text(trMessage(LocalLang.current, error), color = Coral)

@@ -170,8 +170,10 @@ fun PsiphonForm(
         if (value.needsServer || value.needsAether) {
             val partners =
                 profile.nodes.filter {
-                    if (value.needsAether) Aether.isAether(it)
-                    else Psiphon.isServerPartner(it)
+                    Chain.isAlone(it) &&
+                        if (value.needsAether) Aether.isAether(it)
+                        // Server chains also accept a Tor profile.
+                        else Psiphon.isServerPartner(it) || Tor.isTor(it)
                 }
             if (partners.isEmpty())
                 Text(
@@ -180,7 +182,7 @@ fun PsiphonForm(
                         if (value.needsAether)
                             "Add an Aether profile first, then chain Psiphon with it."
                         else
-                            "Add a server first (any protocol), then chain Psiphon with it.",
+                            "Add a server first (any protocol) or a Tor profile, then chain Psiphon with it. The other config must run alone.",
                     ),
                     color = Coral,
                     fontSize = 13.sp,
@@ -188,7 +190,7 @@ fun PsiphonForm(
                 )
             else
                 PsiphonPick(
-                    if (value.needsAether) "Aether profile" else "Server",
+                    if (value.needsAether) "Aether profile" else "Other config",
                     value.partnerId,
                     partners.map { it.id to (it.name + " · " + it.displayKind) },
                     enabled,

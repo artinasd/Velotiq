@@ -274,43 +274,40 @@ class TunnelService : VpnService(), CorePlatform {
                  * SOCKS5. Our own UID is excluded from the VPN in
                  * openTun, so its traffic goes direct.
                  * The selected profile connects exactly as saved.
-                 * A Psiphon chain exists only as a saved Psiphon
-                 * profile (its direction is chosen in that profile);
-                 * connecting a server or Aether profile never asks
-                 * and never wraps it in an ephemeral chain.
+                 * A chain exists only as saved in the profile (its
+                 * direction is chosen there, default alone);
+                 * connecting never asks and never wraps a config in
+                 * an ephemeral chain.
                  */
                 val effective = selected
                 val partner =
-                    when {
-                        Psiphon.isPsiphon(effective) ->
-                            profile.nodes.find {
-                                it.id == Psiphon.settingsOf(effective).partnerId
-                            }
-                        Tor.isTor(effective) ->
-                            profile.nodes.find {
-                                it.id == Tor.settingsOf(effective).partnerId
-                            }
-                        else -> null
-                    }
+                    profile.nodes.find { it.id == Chain.partnerIdOf(effective) }
+                val plan = Chain.plan(effective, partner)
                 /**
                  * Aether (and Psiphon, through the same child process)
-                 * runs before sing-box starts: it scans for a gateway
-                 * (status shows scanning, power button cancels), then
-                 * sing-box dials its loopback SOCKS5. Our own UID is
-                 * excluded from the VPN in openTun, so its traffic
-                 * goes direct and cannot loop into its own tunnel.
+                 * normally runs before sing-box starts: it scans for
+                 * a gateway (status shows scanning, power button
+                 * cancels), then sing-box dials its loopback SOCKS5.
+                 * Our own UID is excluded from the VPN in openTun, so
+                 * its traffic goes direct and cannot loop into its
+                 * own tunnel.
+                 *
+                 * The one reversed order is an Aether exit after
+                 * another hop: sing-box starts first and opens the
+                 * loopback chain inbound, then the Aether child
+                 * dials its gateway through that first hop with
+                 * --upstream. The selector exit port is reserved
+                 * before the core starts, so the config already
+                 * points at the child that is about to listen.
                  */
                 var aetherPort: Int? = null
-                val needsChild =
-                    Aether.isAether(effective) ||
-                        (Psiphon.isPsiphon(effective) &&
-                            Psiphon.settingsOf(effective).mode != "psiphon-after") ||
-                        (Tor.isTor(effective) &&
-                            Tor.settingsOf(effective).needsAether)
-                if (needsChild) {
+                var upstreamPort: Int? = null
+                fun startChild(bindPort: Int? = null): Int {
                     Tunnel.live.value = Session(Phase.STARTING, id = selected.id)
                     notifyState(
-                        if (Psiphon.isPsiphon(effective))
+                        if (plan.child == ChainChild.PSIPHON ||
+                            plan.child == ChainChild.PSIPHON_AETHER
+                        )
                             "Psiphon is connecting…"
                         else "Aether is scanning for a gateway…"
                     )
@@ -322,20 +319,95 @@ class TunnelService : VpnService(), CorePlatform {
                                 else "Aether stopped during startup: $log"
                             )
                     }
-                    aetherPort =
-                        if (Tor.isTor(effective))
+                    return when (plan.child) {
+                        ChainChild.AETHER -> {
+                            val aetherNode =
+                                when {
+                                    Aether.isAether(effective) -> effective
+                                    partner != null && Aether.isAether(partner) ->
+                                        partner
+                                    else ->
+                                        error(
+                                            "The other config for this chain was not found. Edit the profile and choose it again."
+                                        )
+                                }
                             AetherRuntime.startTunnel(
-                                this,
-                                checkNotNull(partner) {
-                                    "The other hop for this Tor chain was not found. Edit the profile and choose it again."
-                                },
-                                null,
+                                this, aetherNode, null,
+                                upstreamPort = upstreamPort,
+                                bindPort = bindPort,
                             )
-                        else AetherRuntime.startTunnel(this, effective, partner)
+                        }
+                        ChainChild.PSIPHON -> {
+                            val psiphonNode =
+                                when {
+                                    Psiphon.isPsiphon(effective) -> effective
+                                    partner != null &&
+                                        Psiphon.isPsiphon(partner) -> partner
+                                    else ->
+                                        error(
+                                            "The other config for this chain was not found. Edit the profile and choose it again."
+                                        )
+                                }
+                            AetherRuntime.startTunnel(
+                                this, psiphonNode, null, bindPort = bindPort,
+                            )
+                        }
+                        ChainChild.PSIPHON_AETHER -> {
+                            if (Psiphon.isPsiphon(effective))
+                                AetherRuntime.startTunnel(
+                                    this, effective, partner,
+                                    bindPort = bindPort,
+                                )
+                            else {
+                                // Aether chained with a Psiphon
+                                // profile: synthesise the Psiphon
+                                // direction; the saved Psiphon
+                                // profile itself stays alone.
+                                val psiphonNode =
+                                    checkNotNull(partner) {
+                                        "The other config for this chain was not found. Edit the profile and choose it again."
+                                    }
+                                val settings =
+                                    Psiphon.settingsOf(psiphonNode).copy(
+                                        mode =
+                                            if (Chain.of(effective).mode ==
+                                                "after"
+                                            )
+                                                "aether-after"
+                                            else "psiphon-aether",
+                                        partnerId = effective.id,
+                                        partnerName = effective.name,
+                                    )
+                                AetherRuntime.startTunnel(
+                                    this, psiphonNode, effective,
+                                    bindPort = bindPort,
+                                    psiphonSettings = settings,
+                                )
+                            }
+                        }
+                        ChainChild.NONE ->
+                            error("No chain child to start")
+                    }
+                }
+                if (plan.child != ChainChild.NONE && !plan.upstream) {
+                    aetherPort = startChild()
                     if (ending) return@execute
                 }
-                Core.startTunnel(this, this, policy, effective, profile.nodes, aetherPort) {
+                if (plan.upstream) {
+                    upstreamPort = AetherRuntime.freePort()
+                    aetherPort = AetherRuntime.freePort()
+                }
+                Core.startTunnel(
+                    this, this, policy, effective, profile.nodes,
+                    aetherPort, upstreamPort,
+                ) {
                     !ending && !destroyed
+                }
+                if (plan.upstream) {
+                    // Core first (chain inbound open), child second;
+                    // ON is only published after both are ready.
+                    startChild(bindPort = aetherPort)
+                    if (ending) return@execute
                 }
                 // Do not publish ON simply because native Start returned:
                 // wait for both the OS descriptor and the local core port.
@@ -424,7 +496,9 @@ class TunnelService : VpnService(), CorePlatform {
                                 it.startsWith("Aether") ||
                                 it.startsWith("Invalid Aether") ||
                                 it.startsWith("Bundled Aether") ||
-                                it.startsWith("Disconnect Aether")
+                                it.startsWith("Disconnect Aether") ||
+                                it.startsWith("The other config") ||
+                                it.startsWith("Aether after another config")
                         }
                             ?: "Could not start. Check the server, VPN permission, selected apps and DNS."
                     )

@@ -79,8 +79,20 @@ fun TorForm(
         if (value.needsServer || value.needsAether) {
             val partners =
                 profile.nodes.filter {
-                    if (value.needsAether) Aether.isAether(it)
-                    else Psiphon.isServerPartner(it)
+                    Chain.isAlone(it) &&
+                        when {
+                            value.needsAether -> Aether.isAether(it)
+                            // Server-after Tor also accepts Psiphon
+                            // and Aether as the exit; Tor-after also
+                            // accepts Psiphon as the first hop.
+                            value.mode == "server-after" ->
+                                Psiphon.isServerPartner(it) ||
+                                    Psiphon.isPsiphon(it) ||
+                                    Aether.isAether(it)
+                            else ->
+                                Psiphon.isServerPartner(it) ||
+                                    Psiphon.isPsiphon(it)
+                        }
                 }
             if (partners.isEmpty())
                 Text(
@@ -89,7 +101,7 @@ fun TorForm(
                         if (value.needsAether)
                             "Add an Aether profile first, then chain Tor with it."
                         else
-                            "Add a server first (any protocol), then chain Tor with it.",
+                            "Add a server first (any protocol), a Psiphon or an Aether profile, then chain Tor with it. The other config must run alone.",
                     ),
                     color = Coral,
                     fontSize = 13.sp,
@@ -97,7 +109,7 @@ fun TorForm(
                 )
             else
                 PsiphonPick(
-                    if (value.needsAether) "Aether profile" else "Server",
+                    if (value.needsAether) "Aether profile" else "Other config",
                     value.partnerId,
                     partners.map { it.id to (it.name + " · " + it.displayKind) },
                     enabled,
