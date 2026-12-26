@@ -264,6 +264,7 @@ data class Policy(
     val lanUsername: String = "veloce",
     val lanAuth: Boolean = true,
     val lanBind: String = "all",
+    val autoRecoverRevoke: Boolean = true,
 ) {
     fun json() =
         JSONObject()
@@ -310,6 +311,7 @@ data class Policy(
             .put("LANUsername", lanUsername)
             .put("LANAuth", lanAuth)
             .put("LANBind", lanBind)
+            .put("AutoRecoverRevoke", autoRecoverRevoke)
 
     /**
      * True when [other] would build the same running tunnel, so a
@@ -463,6 +465,7 @@ data class Policy(
                 else j.optString("LANPassword").isNotBlank(),
                 j.optString("LANBind", "all")
                     .takeIf { it in setOf("lan", "all") } ?: "all",
+                j.optBoolean("AutoRecoverRevoke", true),
             )
         }
     }

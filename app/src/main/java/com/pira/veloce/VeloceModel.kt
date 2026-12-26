@@ -76,7 +76,7 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
                 delay(1200)
                 val phase = Tunnel.live.value.phase
                 if (phase == Phase.ON || phase == Phase.STARTING)
-                    Tunnel.reconnect(app)
+                    Tunnel.reconnect(app, StopReason.RECONNECT_SETTINGS)
             }
     }
     val incoming = pending.asStateFlow()
@@ -108,14 +108,26 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
             .build()
 
     init {
+        ConnectionLog.installCrashHandler(app)
         viewModelScope.launch {
             try {
-                val (p, serverLabels) =
+                val (p, serverLabels, recoveredProblem) =
                     withContext(Dispatchers.IO) {
                         val profile = Vault.read(app)
                         warmStrings(profile.policy.language)
-                        profile to ServerListLabels.from(profile)
+                        val recovered =
+                            if (Tunnel.live.value.phase == Phase.OFF)
+                                ConnectionLog.recoverPreviousSession(app)
+                            else null
+                        Triple(profile, ServerListLabels.from(profile), recovered)
                     }
+                if (recoveredProblem != null &&
+                    Tunnel.live.value.phase == Phase.OFF &&
+                    Tunnel.live.value.problem == null &&
+                    Tunnel.live.value.disconnectNote == null
+                ) {
+                    Tunnel.live.value = Session(problem = recoveredProblem)
+                }
                 /*
                  * Show the UI as soon as the profiles are read.
                  * Native core setup (loading the Go library and
@@ -128,6 +140,7 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
                  * connect) ensures setup itself, so nothing waits
                  * for the warm-up.
                  */
+                Tunnel.autoRecoverRevoke = p.policy.autoRecoverRevoke
                 state.update {
                     it.copy(profile = p, loading = false, core = Core.VERSION, serverLabels = serverLabels)
                 }
@@ -303,6 +316,7 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
                 p.copy(policy = policy) to "Settings saved"
             },
             {
+                Tunnel.autoRecoverRevoke = policy.autoRecoverRevoke
                 after()
                 if (wasConnected && !oldPolicy.tunnelConfigEquals(policy))
                     scheduleReconnect()
@@ -318,7 +332,7 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
             { p -> p.copy(selected = id) to null },
             {
                 after()
-                if (wasConnected) Tunnel.reconnect(app)
+                if (wasConnected) Tunnel.reconnect(app, StopReason.RECONNECT_SERVER_SWITCH)
             },
             allowConnected = true,
         )
@@ -386,7 +400,7 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
                 (state.value.profile.selected == node.id ||
                     Tunnel.live.value.id == node.id)
         )
-            Tunnel.stop(app)
+            Tunnel.stop(app, StopReason.SERVER_DELETED)
         change(
             "Could not delete this config.",
             { p -> p.withoutNode(source, node) to "Config deleted" },
@@ -566,7 +580,7 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
             },
             {
                 state.update { it.copy(imports = it.imports + 1) }
-                if (wasConnected) Tunnel.reconnect(app)
+                if (wasConnected) Tunnel.reconnect(app, StopReason.RECONNECT_PROFILE_EDIT)
             },
             allowConnected = true,
         )
@@ -679,7 +693,7 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
             },
             {
                 state.update { it.copy(imports = it.imports + 1) }
-                if (wasConnected && previous != null) Tunnel.reconnect(app)
+                if (wasConnected && previous != null) Tunnel.reconnect(app, StopReason.RECONNECT_PROFILE_EDIT)
             },
             allowConnected = true,
         )
@@ -761,7 +775,7 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
             },
             {
                 state.update { it.copy(imports = it.imports + 1) }
-                if (wasConnected && previous != null) Tunnel.reconnect(app)
+                if (wasConnected && previous != null) Tunnel.reconnect(app, StopReason.RECONNECT_PROFILE_EDIT)
             },
             allowConnected = true,
         )
@@ -809,7 +823,7 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
             },
             {
                 state.update { it.copy(imports = it.imports + 1) }
-                if (wasConnected && previous != null) Tunnel.reconnect(app)
+                if (wasConnected && previous != null) Tunnel.reconnect(app, StopReason.RECONNECT_PROFILE_EDIT)
             },
             allowConnected = true,
         )

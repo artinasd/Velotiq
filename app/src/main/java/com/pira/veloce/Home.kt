@@ -24,12 +24,16 @@ import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalContext
 import java.util.Locale
 import kotlin.math.*
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 /** The Home screen (see the file header). */
 @Composable
@@ -242,13 +246,22 @@ fun Home(
                         )
                     }
                 }
-                if (session.problem != null)
+                val notice = session.problem ?: session.disconnectNote
+                if (notice != null) {
+                    val context = LocalContext.current
+                    if (session.problem != null) {
+                        LaunchedEffect(session.problem) {
+                            withContext(Dispatchers.IO) { ConnectionLog.markErrorSeen(context) }
+                        }
+                    }
                     Text(
-                        trMessage(lang, session.problem),
-                        color = Coral,
+                        trMessage(lang, notice),
+                        color = if (session.problem != null) Coral else Mist,
                         fontSize = 12.sp,
+                        textAlign = TextAlign.Center,
                         modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp),
                     )
+                }
             }
         }
     }

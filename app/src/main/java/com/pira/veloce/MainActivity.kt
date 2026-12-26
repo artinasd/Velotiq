@@ -462,7 +462,7 @@ fun Veloce(vm: VeloceModel) {
                                             onPower = {
                                                 when (session.phase) {
                                                     Phase.ON,
-                                                    Phase.STARTING -> Tunnel.stop(c)
+                                                    Phase.STARTING -> Tunnel.stop(c, StopReason.USER_HOME)
                                                     Phase.OFF ->
                                                         /*
                                                          * An OpenVPN profile

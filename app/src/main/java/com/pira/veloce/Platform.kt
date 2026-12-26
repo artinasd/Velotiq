@@ -60,6 +60,7 @@ object NetMonitor {
     @Volatile var defaultNetwork: Network? = null
     @Volatile private var listener: InterfaceUpdateListenerRef? = null
     @Volatile private var callback: ConnectivityManager.NetworkCallback? = null
+    @Volatile private var lastLoggedInterface: String? = null
     private val handler by lazy {
         android.os.Handler(android.os.HandlerThread("DefaultNetworkListener").apply { start() }.looper)
     }
@@ -85,6 +86,9 @@ object NetMonitor {
                 override fun onLost(network: Network) {
                     if (defaultNetwork == network) {
                         defaultNetwork = null
+                        if (Tunnel.live.value.phase != Phase.OFF) {
+                            ConnectionLog.recordEvent(c, "NET_LOST", "prevIface=${lastLoggedInterface ?: "none"}")
+                        }
                         push(c, null)
                     }
                 }
@@ -117,11 +121,19 @@ object NetMonitor {
         val target = listener ?: return
         runCatching {
             if (network == null) {
+                if (Tunnel.live.value.phase != Phase.OFF && lastLoggedInterface != "none") {
+                    lastLoggedInterface = "none"
+                    ConnectionLog.recordEvent(c, "NET_CHANGED", "iface=none")
+                }
                 target.updateDefaultInterface("", -1, false, false)
                 return
             }
             val cm = c.getSystemService(ConnectivityManager::class.java) ?: return
             val name = cm.getLinkProperties(network)?.interfaceName ?: return
+            if (Tunnel.live.value.phase != Phase.OFF && lastLoggedInterface != name) {
+                lastLoggedInterface = name
+                ConnectionLog.recordEvent(c, "NET_CHANGED", "iface=$name", includeSnapshot = true)
+            }
             repeat(10) {
                 val index = NetworkInterface.getByName(name)?.index
                 if (index != null) {

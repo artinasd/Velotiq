@@ -4,14 +4,18 @@
  */
 package com.pira.veloce
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
+import android.provider.Settings as AndroidSettings
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -25,12 +29,16 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** A labelled text input row. */
 @Composable
@@ -590,6 +598,13 @@ fun Settings(ui: ScreenState, vm: VeloceModel) {
                 d = d.copy(stack = stacks[it])
             }
             Toggle(
+                "Auto-recover phantom revokes",
+                "Automatically reconnect if another app or Quick Settings revokes the VPN without starting a new one",
+                d.autoRecoverRevoke,
+            ) {
+                d = d.copy(autoRecoverRevoke = it)
+            }
+            Toggle(
                 "Refresh on launch",
                 "Update feeds older than 24 hours when disconnected",
                 d.refresh,
@@ -645,6 +660,7 @@ fun Settings(ui: ScreenState, vm: VeloceModel) {
                 color = Mist,
             )
         }
+        DiagnosticsCard(vm)
         CardBox {
             Label(tr(LocalLang.current, "Real Delay"))
             Label(tr(LocalLang.current, "Test type"))
@@ -1052,4 +1068,214 @@ fun Settings(ui: ScreenState, vm: VeloceModel) {
         }
         Spacer(Modifier.height(18.dp))
     }
+}
+
+@Composable
+private fun DiagnosticsCard(vm: VeloceModel) {
+    val context = LocalContext.current
+    val lang = LocalLang.current
+    val scope = rememberCoroutineScope()
+    val batteryUnrestricted = remember(context) { ConnectionLog.isBatteryUnrestricted(context) }
+    var showLogDialog by remember { mutableStateOf(false) }
+
+    CardBox {
+        Label(tr(lang, "Diagnostics"))
+        Text(
+            tr(
+                lang,
+                if (batteryUnrestricted)
+                    "Battery optimization: Unrestricted"
+                else
+                    "Battery optimization: Restricted/Optimized — may drop VPN in background",
+            ),
+            color = if (batteryUnrestricted) tint else Violet,
+            fontSize = 13.sp,
+            lineHeight = 18.sp,
+        )
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedButton(
+                onClick = {
+                    runCatching {
+                        context.startActivity(
+                            Intent(
+                                AndroidSettings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.parse("package:${context.packageName}"),
+                            )
+                        )
+                    }.onFailure { vm.message("Could not open app settings.") }
+                },
+            ) {
+                Text(tr(lang, "App battery settings"))
+            }
+            OutlinedButton(
+                onClick = {
+                    runCatching {
+                        context.startActivity(Intent(AndroidSettings.ACTION_VPN_SETTINGS))
+                    }.onFailure { vm.message("Could not open VPN settings.") }
+                },
+            ) {
+                Text(tr(lang, "VPN settings (Always-on)"))
+            }
+        }
+        HorizontalDivider(color = Line)
+        Text(
+            tr(
+                lang,
+                "Logs every connect, disconnect reason, revoke check, and unexpected exit locally. No credentials or browsing destinations are saved.",
+            ),
+            color = Mist,
+            fontSize = 12.sp,
+            lineHeight = 17.sp,
+        )
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedButton(onClick = { showLogDialog = true }) {
+                Text(tr(lang, "Connection log"))
+            }
+            TextButton(
+                onClick = {
+                    scope.launch {
+                        val report = withContext(Dispatchers.IO) {
+                            ConnectionLog.buildFullReport(context)
+                        }
+                        context.getSystemService(ClipboardManager::class.java)
+                            ?.setPrimaryClip(ClipData.newPlainText("Velotiq diagnostics", report))
+                        vm.message("Diagnostic report copied.")
+                    }
+                }
+            ) {
+                Text(tr(lang, "Copy report"))
+            }
+        }
+    }
+
+    if (showLogDialog) {
+        ConnectionLogDialog(vm) { showLogDialog = false }
+    }
+}
+
+@Composable
+private fun ConnectionLogDialog(vm: VeloceModel, onClose: () -> Unit) {
+    val context = LocalContext.current
+    val lang = LocalLang.current
+    val scope = rememberCoroutineScope()
+    var tab by remember { mutableIntStateOf(0) }
+    var text by remember { mutableStateOf("") }
+    var loading by remember { mutableStateOf(true) }
+    var refreshKey by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(tab, refreshKey) {
+        loading = true
+        text = withContext(Dispatchers.IO) {
+            if (tab == 0) ConnectionLog.readNewestFirst(context)
+            else ConnectionLog.readCoreStderrTail(context, maxLines = 100)
+        }
+        loading = false
+    }
+
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text(tr(lang, "Connection log")) },
+        text = {
+            Column(
+                Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Choices(listOf("Connection", "Core stderr"), tab) { tab = it }
+                Box(
+                    Modifier.fillMaxWidth()
+                        .heightIn(min = 180.dp, max = 380.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Ink.copy(.85f))
+                        .border(1.dp, Line, RoundedCornerShape(12.dp))
+                        .padding(10.dp)
+                ) {
+                    if (loading) {
+                        CircularProgressIndicator(
+                            Modifier.size(24.dp).align(Alignment.Center)
+                        )
+                    } else if (text.isBlank()) {
+                        Text(
+                            tr(lang, "No connection events recorded yet."),
+                            color = Mist,
+                            fontSize = 12.sp,
+                        )
+                    } else {
+                        SelectionContainer {
+                            Text(
+                                text,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 10.sp,
+                                lineHeight = 14.sp,
+                                color = Ice,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .verticalScroll(rememberScrollState())
+                                    .horizontalScroll(rememberScrollState()),
+                            )
+                        }
+                    }
+                }
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    TextButton(
+                        onClick = {
+                            scope.launch {
+                                val report = withContext(Dispatchers.IO) {
+                                    ConnectionLog.buildFullReport(context)
+                                }
+                                context.getSystemService(ClipboardManager::class.java)
+                                    ?.setPrimaryClip(ClipData.newPlainText("Velotiq diagnostics", report))
+                                vm.message("Diagnostic report copied.")
+                            }
+                        }
+                    ) {
+                        Text(tr(lang, "Copy"))
+                    }
+                    TextButton(
+                        onClick = {
+                            scope.launch {
+                                val report = withContext(Dispatchers.IO) {
+                                    ConnectionLog.buildFullReport(context)
+                                }
+                                val send = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_SUBJECT, "Velotiq diagnostic report")
+                                    putExtra(Intent.EXTRA_TEXT, report)
+                                }
+                                runCatching {
+                                    context.startActivity(Intent.createChooser(send, tr(lang, "Share report")))
+                                }.onFailure { vm.message("No app available to share.") }
+                            }
+                        }
+                    ) {
+                        Text(tr(lang, "Share"))
+                    }
+                    TextButton(
+                        onClick = {
+                            scope.launch {
+                                withContext(Dispatchers.IO) { ConnectionLog.clear(context) }
+                                refreshKey++
+                                vm.message("Connection log cleared.")
+                            }
+                        }
+                    ) {
+                        Text(tr(lang, "Clear"), color = Coral)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onClose) {
+                Text(tr(lang, "Close"))
+            }
+        },
+    )
 }
