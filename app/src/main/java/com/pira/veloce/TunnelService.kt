@@ -207,7 +207,7 @@ class TunnelService : VpnService(), CorePlatform {
             23,
             builder
                 .setSmallIcon(R.drawable.status)
-                .setContentTitle(tr(policy.language, "Veloce"))
+                .setContentTitle("Arq")
                 .setContentText(trMessage(policy.language, message))
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
@@ -828,7 +828,7 @@ class TunnelService : VpnService(), CorePlatform {
     override fun openTun(options: TunOptions): Int {
         check(policy.serviceMode != "proxy") { "proxy mode has no TUN" }
         check(!ending && prepare(this) == null) { "android: missing vpn permission" }
-        val builder = Builder().setSession("Veloce").setMtu(options.mtu)
+        val builder = Builder().setSession("Arq").setMtu(options.mtu)
         if (Build.VERSION.SDK_INT >= 29) builder.setMetered(false)
         for (address in options.inet4Address) builder.addAddress(address.address, address.prefix)
         for (address in options.inet6Address) builder.addAddress(address.address, address.prefix)

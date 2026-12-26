@@ -22,6 +22,8 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -95,34 +97,14 @@ fun Home(
                 Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                val ac = tint
-                Canvas(Modifier.size(30.dp)) {
-                    val w = size.width
-                    drawPath(
-                        Path().apply {
-                            moveTo(0f, w * .16f)
-                            lineTo(w * .27f, w * .22f)
-                            lineTo(w * .50f, w * .65f)
-                            lineTo(w * .76f, w * .18f)
-                            lineTo(w, w * .10f)
-                            lineTo(w * .56f, w * .94f)
-                            lineTo(w * .44f, w * .94f)
-                            close()
-                        },
-                        Brush.linearGradient(listOf(ac, Violet)),
-                    )
-                    drawPath(
-                        Path().apply {
-                            moveTo(.38f * w, .18f * w)
-                            lineTo(.63f * w, .13f * w)
-                            lineTo(.5f * w, .41f * w)
-                            close()
-                        },
-                        Violet,
-                    )
-                }
+                Image(
+                    painterResource(R.drawable.arq_icon),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.size(32.dp).clip(RoundedCornerShape(9.dp)),
+                )
                 Text(
-                    tr(lang, "Veloce"),
+                    "Arq",
                     fontSize = 22.sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = if (langOf(lang).rtl) 0.sp else (-.8).sp,

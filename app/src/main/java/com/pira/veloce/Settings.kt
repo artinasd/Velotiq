@@ -466,10 +466,11 @@ fun Settings(ui: ScreenState, vm: VeloceModel, openRouting: () -> Unit) {
     ) {
         Title("Settings", "VPN, DNS and app preferences")
         CardBox {
-            Label(tr(LocalLang.current, "Veloce"))
+            Label("Arq")
             TwoLines(
-                tr(LocalLang.current, "Veloce ") + BuildConfig.VERSION_NAME,
-                tr(LocalLang.current, "Android · ") + BuildConfig.APPLICATION_ID,
+                "Arq by ArtiqVPN",
+                tr(LocalLang.current, "Android · ") + BuildConfig.VERSION_NAME + " · " + BuildConfig.APPLICATION_ID,
+                translate = false,
             )
             HorizontalDivider(color = Line)
             Text(
@@ -1191,7 +1192,7 @@ private fun DiagnosticsCard(vm: VeloceModel) {
                             ConnectionLog.buildFullReport(context)
                         }
                         context.getSystemService(ClipboardManager::class.java)
-                            ?.setPrimaryClip(ClipData.newPlainText("Velotiq diagnostics", report))
+                            ?.setPrimaryClip(ClipData.newPlainText("Arq diagnostics", report))
                         vm.message("Diagnostic report copied.")
                     }
                 }
@@ -1294,7 +1295,7 @@ private fun ConnectionLogDialog(vm: VeloceModel, onClose: () -> Unit) {
                                 }
                                 val send = Intent(Intent.ACTION_SEND).apply {
                                     type = "text/plain"
-                                    putExtra(Intent.EXTRA_SUBJECT, "Velotiq diagnostic report")
+                                    putExtra(Intent.EXTRA_SUBJECT, "Arq diagnostic report")
                                     putExtra(Intent.EXTRA_TEXT, report)
                                 }
                                 runCatching {
