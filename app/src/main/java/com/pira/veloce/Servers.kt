@@ -760,7 +760,7 @@ fun Servers(
                             s.manual -> "Manual"
                             s.url.isEmpty() -> "Local"
                             s.url.startsWith("http:") -> "HTTP"
-                            else -> "HTTPS"
+                            else -> null
                         }
                         val age = remember(s.updated) {
                             DateUtils.getRelativeTimeSpanString(
@@ -769,9 +769,10 @@ fun Servers(
                                 DateUtils.MINUTE_IN_MILLIS,
                             )
                         }
+                        val countAndAge = s.nodes.size.toString() + tr(lang, " servers · ") + age
                         TwoLines(
                             labels.sourceNames.getValue(s.id),
-                            tr(lang, type) + " · " + s.nodes.size + tr(lang, " servers · ") + age,
+                            if (type != null) tr(lang, type) + " · " + countAndAge else countAndAge,
                             translate = false,
                         )
                     }
