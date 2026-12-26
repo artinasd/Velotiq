@@ -29,6 +29,34 @@ class LinksTest {
     }
 
     @Test
+    fun quickImportAcceptsValidSubscriptionLinksOnly() {
+        assertEquals(
+            Incoming("https://example.org/sub?a=1"),
+            Subscriptions.quickImport("  https://example.org/sub?a=1  "),
+        )
+        assertEquals(
+            Incoming("http://192.168.1.9:8080/sub"),
+            Subscriptions.quickImport("http://192.168.1.9:8080/sub"),
+        )
+        assertEquals(
+            Incoming("https://example.org/sub", "Iran + EU"),
+            Subscriptions.quickImport(Subscriptions.create("https://example.org/sub", "Iran + EU")),
+        )
+        for (bad in
+            listOf(
+                "",
+                "   ",
+                "https://example.org/sub\nhttps://example.org/other",
+                "vless://uuid@example.org:443#test",
+                "file:///etc/hosts",
+                "https://u:p@example.org/sub",
+                "https://example.org/sub#frag",
+            )) {
+            assertNull(Subscriptions.quickImport(bad))
+        }
+    }
+
+    @Test
     fun rejectOtherSchemes() {
         for (x in
             listOf(

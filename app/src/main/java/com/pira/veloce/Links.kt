@@ -62,6 +62,15 @@ object Subscriptions {
         return u
     }
 
+    /** Parse a clipboard or QR payload into a validated subscription link, or null. */
+    internal fun quickImport(raw: String): Incoming? {
+        val text = raw.trim()
+        if (text.isEmpty() || text.contains('\n') || text.contains('\r')) return null
+        read(text)?.let { return it }
+        val url = runCatching { checked(text) }.getOrNull() ?: return null
+        return Incoming(url.toString())
+    }
+
     private fun decode(s: String) = URLDecoder.decode(s.replace("+", "%2B"), "UTF-8")
 
     fun read(text: String): Incoming? =

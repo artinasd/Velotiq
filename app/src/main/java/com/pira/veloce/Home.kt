@@ -46,6 +46,8 @@ fun Home(
     ping: Delay? = null,
     onPing: () -> Unit = {},
     connectingSince: Long? = null,
+    onQuickImport: () -> Unit = {},
+    onQrImport: () -> Unit = {},
 ) {
     val lang = LocalLang.current
     val node = p.current
@@ -126,7 +128,11 @@ fun Home(
                     letterSpacing = if (langOf(lang).rtl) 0.sp else (-.8).sp,
                     modifier = Modifier.padding(start = 9.dp).weight(1f),
                 )
-                RoundIcon(Icons.Outlined.Add, "Import subscription", onAdd)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    RoundIcon(Icons.Outlined.Add, "Paste from clipboard", onClick = onQuickImport, enabled = !busy)
+                    RoundIcon(Icons.Outlined.QrCodeScanner, "Scan QR code", onClick = onQrImport, enabled = !busy)
+                    RoundIcon(Icons.Outlined.MoreHoriz, "More options", onClick = onAdd, enabled = !busy)
+                }
             }
             Row(
                 Modifier.padding(horizontal = 20.dp),

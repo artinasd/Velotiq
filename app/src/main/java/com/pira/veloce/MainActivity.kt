@@ -6,6 +6,7 @@
 package com.pira.veloce
 
 import android.Manifest
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.VpnService
@@ -171,6 +172,8 @@ fun Veloce(vm: VeloceModel) {
         }
     }
     var plainDialog by remember { mutableStateOf(false) }
+    var quickScanning by remember { mutableStateOf(false) }
+    var httpImportPrompt by remember { mutableStateOf<Incoming?>(null) }
     var permissionPending by rememberSaveable { mutableStateOf(false) }
     val consent =
         rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -233,6 +236,32 @@ fun Veloce(vm: VeloceModel) {
         importPresetMode = presetMode
         importing = true
     }
+    fun quickImport(raw: String) {
+        if (ui.busy) return
+        val parsed = Subscriptions.quickImport(raw)
+        if (parsed == null) {
+            vm.message("Invalid subscription link. Use HTTP or HTTPS.")
+            return
+        }
+        val url = Subscriptions.checked(parsed.url)
+        if (url.isHttps)
+            vm.add(parsed.name, parsed.url, null, remote = true, consentHttp = false)
+        else
+            httpImportPrompt = parsed
+    }
+    fun quickImportClipboard() {
+        if (ui.busy) return
+        val clip = c.getSystemService(ClipboardManager::class.java)?.primaryClip
+        val text =
+            if (clip != null && clip.itemCount > 0)
+                clip.getItemAt(0).text?.toString()?.trim().orEmpty()
+            else ""
+        when {
+            text.isBlank() -> vm.message("No text on clipboard.")
+            text.length > 4194304 -> vm.message("Clipboard text exceeds 4 MiB.")
+            else -> quickImport(text)
+        }
+    }
     /**
      * The connect flow after any credential prompt: plain-link
      * warning, or straight to connecting. There is no Psiphon chain
@@ -258,6 +287,8 @@ fun Veloce(vm: VeloceModel) {
     LaunchedEffect(ui.imports) {
         if (ui.imports > lastImport) {
             importing = false
+            quickScanning = false
+            httpImportPrompt = null
             manual = false
             editing = null
             editingNode = null
@@ -470,6 +501,8 @@ fun Veloce(vm: VeloceModel) {
                                             session,
                                             ui.busy || permissionPending,
                                             onAdd = { add() },
+                                            onQuickImport = ::quickImportClipboard,
+                                            onQrImport = { if (!ui.busy) quickScanning = true },
                                             connectingSince = connectingSince,
                                             ping =
                                                 chosen?.takeIf {
@@ -600,6 +633,47 @@ fun Veloce(vm: VeloceModel) {
                         proceedConnect()
                     }
                 }
+            }
+            if (quickScanning)
+                QrScannerDialog(
+                    onResult = {
+                        quickScanning = false
+                        quickImport(it)
+                    },
+                    onDismiss = { quickScanning = false },
+                    onError = {
+                        quickScanning = false
+                        vm.message("Camera is not available on this device.")
+                    },
+                )
+            httpImportPrompt?.let { item ->
+                AlertDialog(
+                    onDismissRequest = { httpImportPrompt = null },
+                    title = { Text(tr(LocalLang.current, "Allow HTTP for this subscription")) },
+                    text = {
+                        Text(
+                            tr(
+                                LocalLang.current,
+                                "HTTP exposes your subscription token and lets others change this list in transit. Refreshes will also use HTTP.",
+                            )
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                httpImportPrompt = null
+                                vm.add(item.name, item.url, null, remote = true, consentHttp = true)
+                            }
+                        ) {
+                            Text(tr(LocalLang.current, "Continue"))
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { httpImportPrompt = null }) {
+                            Text(tr(LocalLang.current, "Cancel"))
+                        }
+                    },
+                )
             }
             if (plainDialog)
                 AlertDialog(
@@ -745,13 +819,14 @@ fun Label(name: String) {
 
 /** A round icon button with a content description. */
 @Composable
-fun RoundIcon(image: ImageVector, description: String, onClick: () -> Unit) {
+fun RoundIcon(image: ImageVector, description: String, onClick: () -> Unit, enabled: Boolean = true) {
     IconButton(
         onClick = onClick,
+        enabled = enabled,
         modifier =
             Modifier.size(48.dp).clip(CircleShape).background(Panel).border(1.dp, Line, CircleShape),
     ) {
-        Icon(image, tr(LocalLang.current, description), tint = Ice)
+        Icon(image, tr(LocalLang.current, description), tint = if (enabled) Ice else Mist)
     }
 }
 
