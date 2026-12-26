@@ -5,7 +5,6 @@ package com.pira.veloce
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -123,7 +122,7 @@ fun ProfileRefreshModal(
             Column(
                 modifier =
                     Modifier.fillMaxWidth()
-                        .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))
+                        .verticalScroll(rememberScrollState())
                         .padding(horizontal = 24.dp, vertical = 26.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -290,7 +289,7 @@ fun ProfileRefreshModal(
                         }
                         TextButton(
                             onClick = onCancel,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp),
                         ) {
                             Text(tr(lang, "Cancel"), color = Mist)
                         }
@@ -344,7 +343,7 @@ fun ProfileRefreshModal(
                         }
                         FilledTonalButton(
                             onClick = onDismiss,
-                            modifier = Modifier.fillMaxWidth().height(46.dp),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp),
                             shape = RoundedCornerShape(14.dp),
                         ) {
                             Text(tr(lang, "Done"))
@@ -367,14 +366,14 @@ fun ProfileRefreshModal(
                         ) {
                             OutlinedButton(
                                 onClick = onDismiss,
-                                modifier = Modifier.weight(1f).height(46.dp),
+                                modifier = Modifier.weight(1f).heightIn(min = 46.dp),
                                 shape = RoundedCornerShape(14.dp),
                             ) {
                                 Text(tr(lang, "Close"))
                             }
                             Button(
                                 onClick = onRetry,
-                                modifier = Modifier.weight(1.25f).height(46.dp),
+                                modifier = Modifier.weight(1.25f).heightIn(min = 46.dp),
                                 shape = RoundedCornerShape(14.dp),
                             ) {
                                 Text(tr(lang, "Retry failed"), maxLines = 1)
@@ -436,14 +435,14 @@ fun ProfileRefreshModal(
                         ) {
                             OutlinedButton(
                                 onClick = onDismiss,
-                                modifier = Modifier.weight(1f).height(46.dp),
+                                modifier = Modifier.weight(1f).heightIn(min = 46.dp),
                                 shape = RoundedCornerShape(14.dp),
                             ) {
                                 Text(tr(lang, "Close"))
                             }
                             Button(
                                 onClick = onRetry,
-                                modifier = Modifier.weight(1.25f).height(46.dp),
+                                modifier = Modifier.weight(1.25f).heightIn(min = 46.dp),
                                 shape = RoundedCornerShape(14.dp),
                             ) {
                                 Text(tr(lang, "Retry"), maxLines = 1)
