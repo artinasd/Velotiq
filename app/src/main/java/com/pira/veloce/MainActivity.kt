@@ -147,7 +147,7 @@ fun Veloce(vm: VeloceModel) {
     var importLocalId by remember { mutableStateOf<String?>(null) }
     var importPresetMode by remember { mutableStateOf<Int?>(null) }
     var manualLocalId by remember { mutableStateOf<String?>(null) }
-    var tab by rememberSaveable { mutableIntStateOf(0) }
+    var showSettings by rememberSaveable { mutableStateOf(false) }
     var showRouting by rememberSaveable { mutableStateOf(false) }
     var showApps by rememberSaveable { mutableStateOf(false) }
     val homeList = rememberLazyListState()
@@ -155,7 +155,7 @@ fun Veloce(vm: VeloceModel) {
     fun showServers() {
         showApps = false
         showRouting = false
-        tab = 0
+        showSettings = false
         homeList.requestScrollToItem(1) // The Servers header follows the dashboard.
     }
     var importing by rememberSaveable { mutableStateOf(false) }
@@ -301,12 +301,11 @@ fun Veloce(vm: VeloceModel) {
         }
         lastImport = ui.imports
     }
-    val visibleTab = if (tab == 3) 3 else 0 // Restore legacy tabs (Servers, Routing) as Home.
-    BackHandler(enabled = visibleTab != 0 || showRouting || showApps) {
+    BackHandler(enabled = showSettings || showRouting || showApps) {
         when {
             showApps -> showApps = false
             showRouting -> showRouting = false
-            else -> tab = 0
+            showSettings -> showSettings = false
         }
     }
     val rtlFont = if (langOf(ui.profile.policy.language).rtl) vazirmatn(c) else null
@@ -442,7 +441,8 @@ fun Veloce(vm: VeloceModel) {
                                 when {
                                     showApps -> 4
                                     showRouting -> 2
-                                    else -> visibleTab
+                                    showSettings -> 3
+                                    else -> 0
                                 },
                             transitionSpec = { fadeIn() togetherWith fadeOut() },
                             label = "Screen",
@@ -503,6 +503,7 @@ fun Veloce(vm: VeloceModel) {
                                             onAdd = { add() },
                                             onQuickImport = ::quickImportClipboard,
                                             onQrImport = { if (!ui.busy) quickScanning = true },
+                                            onSettings = { showSettings = true },
                                             connectingSince = connectingSince,
                                             ping =
                                                 chosen?.takeIf {
@@ -554,7 +555,12 @@ fun Veloce(vm: VeloceModel) {
                                     )
                                 }
                                 3 -> homeState.SaveableStateProvider("settings") {
-                                    Settings(ui, vm, openRouting = { showRouting = true })
+                                    Settings(
+                                        ui,
+                                        vm,
+                                        openRouting = { showRouting = true },
+                                        onBack = { showSettings = false },
+                                    )
                                 }
                                 4 -> Apps(ui, vm) { showApps = false }
                             }
@@ -564,7 +570,6 @@ fun Veloce(vm: VeloceModel) {
                                 Modifier.fillMaxWidth().align(Alignment.TopCenter)
                             )
                     }
-                    if (!showApps && !showRouting) Navigation(visibleTab) { tab = it }
                 }
             }
             if (importing)
@@ -714,50 +719,6 @@ fun Veloce(vm: VeloceModel) {
                         }
                     },
                 )
-        }
-    }
-}
-
-/** The bottom navigation bar. */
-@Composable
-private fun Navigation(tab: Int, change: (Int) -> Unit) {
-    val lang = LocalLang.current
-    val items =
-        listOf(
-            Triple(0, "Home", Icons.Outlined.PowerSettingsNew),
-            Triple(3, "Settings", Icons.Outlined.Tune),
-        )
-    Row(
-        Modifier.widthIn(max = 540.dp)
-            .fillMaxWidth()
-            .padding(16.dp, 8.dp)
-            .clip(RoundedCornerShape(28.dp))
-            .background(Panel)
-            .border(1.dp, Line, RoundedCornerShape(28.dp))
-            .padding(6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        items.forEach { (index, label, icon) ->
-            val selected = index == tab
-            val color = if (selected) tint else Mist
-            Column(
-                Modifier.weight(1f)
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(if (selected) tint.copy(alpha = .11f) else Color.Transparent)
-                    .clickable(role = Role.Tab) { change(index) }
-                    .padding(vertical = 9.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Icon(icon, null, tint = color, modifier = Modifier.size(21.dp))
-                Spacer(Modifier.height(3.dp))
-                Text(
-                    tr(lang, label),
-                    color = color,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                )
-            }
         }
     }
 }

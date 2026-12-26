@@ -50,6 +50,7 @@ fun Home(
     connectingSince: Long? = null,
     onQuickImport: () -> Unit = {},
     onQrImport: () -> Unit = {},
+    onSettings: () -> Unit = {},
 ) {
     val lang = LocalLang.current
     val node = p.current
@@ -108,12 +109,14 @@ fun Home(
                     fontSize = 22.sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = if (langOf(lang).rtl) 0.sp else (-.8).sp,
+                    maxLines = 1,
                     modifier = Modifier.padding(start = 9.dp).weight(1f),
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     RoundIcon(Icons.Outlined.Add, "Paste from clipboard", onClick = onQuickImport, enabled = !busy)
                     RoundIcon(Icons.Outlined.QrCodeScanner, "Scan QR code", onClick = onQrImport, enabled = !busy)
                     RoundIcon(Icons.Outlined.MoreHoriz, "More options", onClick = onAdd, enabled = !busy)
+                    RoundIcon(Icons.Outlined.Settings, "Settings", onClick = onSettings)
                 }
             }
             Row(

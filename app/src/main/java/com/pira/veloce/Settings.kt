@@ -443,10 +443,12 @@ private fun Options(title: String, options: List<String>, value: String, onPick:
 
 /** The Settings screen (see the file header). */
 @Composable
-fun Settings(ui: ScreenState, vm: VeloceModel, openRouting: () -> Unit) {
+fun Settings(ui: ScreenState, vm: VeloceModel, openRouting: () -> Unit, onBack: () -> Unit) {
     val p = ui.profile.policy
     val context = LocalContext.current
     var d by remember(p) { mutableStateOf(p) }
+    val closeSettings = { if (d != p) vm.save(d, onBack) else onBack() }
+    BackHandler(enabled = d != p) { vm.save(d, onBack) }
     LaunchedEffect(d) {
         if (d != p) {
             kotlinx.coroutines.delay(600)
@@ -464,7 +466,30 @@ fun Settings(ui: ScreenState, vm: VeloceModel, openRouting: () -> Unit) {
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Title("Settings", "VPN, DNS and app preferences")
+        Row(
+            Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = closeSettings) {
+                Icon(Icons.Outlined.ArrowBack, tr(LocalLang.current, "Back"))
+            }
+            Column(Modifier.weight(1f)) {
+                Text(
+                    tr(LocalLang.current, "Settings"),
+                    fontSize = 26.sp,
+                    lineHeight = 32.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = if (langOf(LocalLang.current).rtl) 0.sp else (-0.8).sp,
+                    maxLines = 1,
+                )
+                Text(
+                    trMessage(LocalLang.current, "VPN, DNS and app preferences"),
+                    color = Mist,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                )
+            }
+        }
         CardBox {
             Label("Arq")
             TwoLines(
