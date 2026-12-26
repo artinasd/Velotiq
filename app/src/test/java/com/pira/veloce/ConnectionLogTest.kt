@@ -175,33 +175,42 @@ class ConnectionLogTest {
     }
 
     @Test
-    fun revokeRecoveryGuardEnforcesEscalatingBackoffWindowAndReset() {
+    fun revokeRecoveryGuardEnforcesScreenAwareBackoffWindowAndReset() {
         val guard = RevokeRecoveryGuard()
-        assertEquals(6, guard.maxAttemptsCount)
+        assertEquals(8, guard.maxAttemptsFor(screenOn = true))
+        assertEquals(6, guard.maxAttemptsFor(screenOn = false))
         assertEquals(90_000L, guard.windowDurationMs)
 
-        val expectedDelays = listOf(1_500L, 3_000L, 5_000L, 8_000L, 10_000L, 12_000L)
-        expectedDelays.forEachIndexed { index, expectedDelay ->
+        val expectedScreenOn = listOf(1_200L, 2_000L, 3_000L, 4_000L, 5_000L, 5_000L, 5_000L, 5_000L)
+        expectedScreenOn.forEachIndexed { index, expectedDelay ->
             val t = (index + 1) * 2_000L
-            assertEquals(expectedDelay, guard.nextSettleMs(t))
-            assertTrue(guard.canAttempt(t))
+            assertEquals(expectedDelay, guard.nextSettleMs(t, screenOn = true))
+            assertTrue(guard.canAttempt(t, screenOn = true))
+            if (index < 6) {
+                assertTrue(guard.canAttempt(t, screenOn = false))
+            } else {
+                // Screen-off stops at 6 attempts while screen-on continues up to 8.
+                assertFalse(guard.canAttempt(t, screenOn = false))
+                assertNull(guard.nextSettleMs(t, screenOn = false))
+            }
             assertEquals(index + 1, guard.recordAttempt(t))
         }
 
-        // 7th attempt inside the 90s rolling window is blocked.
-        assertNull(guard.nextSettleMs(20_000L))
-        assertFalse(guard.canAttempt(20_000L))
+        // 9th attempt inside the 90s rolling window is blocked even with screen on.
+        assertNull(guard.nextSettleMs(20_000L, screenOn = true))
+        assertFalse(guard.canAttempt(20_000L, screenOn = true))
 
-        // After the oldest attempt (2_000ms) ages past 90s, 1 slot opens at index 5 (12_000ms).
-        assertEquals(12_000L, guard.nextSettleMs(93_000L))
-        assertTrue(guard.canAttempt(93_000L))
-        assertEquals(6, guard.recordAttempt(93_000L))
-        assertNull(guard.nextSettleMs(93_500L))
+        // After the oldest attempt (2_000ms) ages past 90s, 1 screen-on slot opens at the 5s ceiling.
+        assertEquals(5_000L, guard.nextSettleMs(93_000L, screenOn = true))
+        assertTrue(guard.canAttempt(93_000L, screenOn = true))
+        assertFalse(guard.canAttempt(93_000L, screenOn = false))
+        assertEquals(8, guard.recordAttempt(93_000L))
+        assertNull(guard.nextSettleMs(93_500L, screenOn = true))
 
-        // Explicit reset (e.g. after 30s clean uptime or manual connect) restores 1.5s fast settle.
+        // Explicit reset (e.g. after 30s clean uptime or manual connect) restores 1.2s fast settle.
         guard.reset()
-        assertEquals(1_500L, guard.nextSettleMs(94_000L))
-        assertTrue(guard.canAttempt(94_000L))
+        assertEquals(1_200L, guard.nextSettleMs(94_000L, screenOn = true))
+        assertTrue(guard.canAttempt(94_000L, screenOn = false))
         assertEquals(1, guard.recordAttempt(94_000L))
     }
 

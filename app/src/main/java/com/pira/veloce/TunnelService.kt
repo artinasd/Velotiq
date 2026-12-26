@@ -91,7 +91,12 @@ object Tunnel {
     const val STOP = "com.pira.veloce.DISCONNECT"
     const val EXTRA_REASON = "com.pira.veloce.STOP_REASON"
     @Volatile var autoRecoverRevoke: Boolean = true
+    @Volatile var wakeRecoveryRequested: Boolean = false
     internal val revokeGuard = RevokeRecoveryGuard()
+
+    fun nudgeRecovery() {
+        wakeRecoveryRequested = true
+    }
 
     fun launch(c: Context) {
         if (live.value.phase != Phase.OFF) return
@@ -476,7 +481,7 @@ class TunnelService : VpnService(), CorePlatform {
                     TrafficStats.getUidRxBytes(uid),
                     TrafficStats.getUidTxBytes(uid),
                     selected.id,
-                    disconnectNote = if (isRecovery) "Reconnected after phantom revoke." else null,
+                    disconnectNote = if (isRecovery) "Connection stabilized (auto-recovered)." else null,
                 )
             connectedAt = connected.started
             val connectMs = (connectedAt - connectStartedAt).coerceAtLeast(0L)
@@ -613,16 +618,18 @@ class TunnelService : VpnService(), CorePlatform {
         val uptimeMs =
             if (connectedAt > 0L) (now - connectedAt).coerceAtLeast(0L)
             else 0L
+        val screenOn = ConnectionLog.isScreenInteractive(this)
         // A clean 30s+ session resets the backoff so normal periodic shade opens stay fast.
         if (uptimeMs >= STABLE_UPTIME_RESET_MS) {
             Tunnel.revokeGuard.reset()
         }
-        val settleMs = Tunnel.revokeGuard.nextSettleMs(now)
+        val settleMs = Tunnel.revokeGuard.nextSettleMs(now, screenOn)
+        val maxAttempts = Tunnel.revokeGuard.maxAttemptsFor(screenOn)
         if (settleMs == null) {
             ConnectionLog.recordEvent(
                 this,
                 "REVOKE_RECOVERY_LIMIT_REACHED",
-                "max=${Tunnel.revokeGuard.maxAttemptsCount} windowMs=${Tunnel.revokeGuard.windowDurationMs}",
+                "max=$maxAttempts screenOn=$screenOn windowMs=${Tunnel.revokeGuard.windowDurationMs}",
                 includeSnapshot = true,
             )
             finishSession(
@@ -632,24 +639,29 @@ class TunnelService : VpnService(), CorePlatform {
             )
             return
         }
-        handlePhantomRevokeRecovery(settleMs, uptimeMs)
+        handlePhantomRevokeRecovery(settleMs, uptimeMs, screenOn)
     }
 
     @Synchronized
-    private fun handlePhantomRevokeRecovery(settleMs: Long, uptimeMs: Long) {
+    private fun handlePhantomRevokeRecovery(settleMs: Long, uptimeMs: Long, screenOn: Boolean) {
         if (ending || recovering) return
         recovering = true
         running = false
         Core.onCoreStopped = null
         AetherRuntime.onTunnelStopped = null
+        Tunnel.wakeRecoveryRequested = false
         ConnectionLog.recordEvent(
             this,
             "ON_REVOKE_DETECTED",
-            "uptime=${LogStore.formatUptime(uptimeMs)} settleMs=$settleMs",
+            "uptime=${LogStore.formatUptime(uptimeMs)} settleMs=$settleMs screenOn=$screenOn",
             includeSnapshot = true,
         )
-        notifyState("VPN interrupted — checking…")
-        Tunnel.live.value = Session(Phase.STARTING, id = activeServerId)
+        notifyState("Stabilizing VPN tunnel…")
+        Tunnel.live.value = Session(
+            Phase.STARTING,
+            id = activeServerId,
+            disconnectNote = "Stabilizing connection…",
+        )
         worker.execute {
             runCatching { LanShare.stop() }
             runCatching { Core.stopTunnel() }
@@ -662,6 +674,15 @@ class TunnelService : VpnService(), CorePlatform {
             var waited = 0L
             while (waited < settleMs) {
                 if (ending || cancelled || !recovering) return@execute
+                if (waited >= MIN_COMPETING_VPN_CHECK_MS && Tunnel.wakeRecoveryRequested) {
+                    Tunnel.wakeRecoveryRequested = false
+                    ConnectionLog.recordEvent(
+                        this,
+                        "RECOVERY_WAKE_ON_FOCUS",
+                        "waitedMs=$waited targetMs=$settleMs",
+                    )
+                    break
+                }
                 val step = minOf(100L, settleMs - waited)
                 runCatching { Thread.sleep(step) }
                 waited += step
@@ -704,10 +725,11 @@ class TunnelService : VpnService(), CorePlatform {
             }
 
             val attempt = Tunnel.revokeGuard.recordAttempt(SystemClock.elapsedRealtime())
+            val maxAttempts = Tunnel.revokeGuard.maxAttemptsFor(screenOn)
             ConnectionLog.recordEvent(
                 this,
                 "PHANTOM_REVOKE_RECOVERING",
-                "attempt=$attempt/${Tunnel.revokeGuard.maxAttemptsCount} settleMs=$settleMs",
+                "attempt=$attempt/$maxAttempts settleMs=$settleMs screenOn=$screenOn",
                 includeSnapshot = true,
             )
             connectStartedAt = SystemClock.elapsedRealtime()
@@ -719,6 +741,7 @@ class TunnelService : VpnService(), CorePlatform {
 
     companion object {
         private const val STABLE_UPTIME_RESET_MS = 30_000L
+        private const val MIN_COMPETING_VPN_CHECK_MS = 1_200L
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {

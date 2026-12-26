@@ -64,8 +64,11 @@ fun Home(
                 if (p.policy.serviceMode == "proxy") "Proxy active"
                 else "Tunnel active"
             Phase.STARTING ->
-                if (node?.kind == "aether") "Aether is scanning for a gateway…"
-                else "Connecting"
+                when {
+                    session.disconnectNote == "Stabilizing connection…" -> "Stabilizing"
+                    node?.kind == "aether" -> "Aether is scanning for a gateway…"
+                    else -> "Connecting"
+                }
             Phase.STOPPING -> "Disconnecting"
             else -> "Disconnected"
         }

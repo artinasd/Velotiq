@@ -77,18 +77,23 @@ enum class StopReason(val code: String, val isError: Boolean) {
 /**
  * Circuit breaker and escalating settle backoff for phantom-revoke
  * auto-recovery: waits out prolonged Quick Settings shade interactions
- * instead of colliding every 1.5s, and stops if revokes continue past
- * [maxAttempts] within [windowMs].
+ * with a short ceiling (max 5s), allows up to [maxAttemptsScreenOn]
+ * attempts with the screen on and [maxAttemptsScreenOff] with the
+ * screen off inside [windowMs].
  */
 internal class RevokeRecoveryGuard(
-    private val maxAttempts: Int = 6,
+    private val maxAttemptsScreenOn: Int = 8,
+    private val maxAttemptsScreenOff: Int = 6,
     private val windowMs: Long = 90_000L,
-    private val settleDelaysMs: List<Long> = listOf(1_500L, 3_000L, 5_000L, 8_000L, 10_000L, 12_000L),
+    private val settleDelaysMs: List<Long> = listOf(1_200L, 2_000L, 3_000L, 4_000L, 5_000L),
 ) {
     private val attempts = ArrayDeque<Long>()
 
-    val maxAttemptsCount: Int get() = maxAttempts
+    val maxAttemptsCount: Int get() = maxAttemptsScreenOn
     val windowDurationMs: Long get() = windowMs
+
+    fun maxAttemptsFor(screenOn: Boolean): Int =
+        if (screenOn) maxAttemptsScreenOn else maxAttemptsScreenOff
 
     private fun prune(nowMs: Long) {
         while (attempts.isNotEmpty() && nowMs - attempts.first() > windowMs) {
@@ -97,14 +102,15 @@ internal class RevokeRecoveryGuard(
     }
 
     @Synchronized
-    fun nextSettleMs(nowMs: Long): Long? {
+    fun nextSettleMs(nowMs: Long, screenOn: Boolean = true): Long? {
         prune(nowMs)
-        if (attempts.size >= maxAttempts) return null
+        if (attempts.size >= maxAttemptsFor(screenOn)) return null
         return settleDelaysMs.getOrElse(attempts.size) { settleDelaysMs.last() }
     }
 
     @Synchronized
-    fun canAttempt(nowMs: Long): Boolean = nextSettleMs(nowMs) != null
+    fun canAttempt(nowMs: Long, screenOn: Boolean = true): Boolean =
+        nextSettleMs(nowMs, screenOn) != null
 
     @Synchronized
     fun recordAttempt(nowMs: Long): Int {
@@ -354,6 +360,11 @@ object ConnectionLog {
             crashHandlerInstalled = true
         }
     }
+
+    fun isScreenInteractive(c: Context): Boolean =
+        runCatching {
+            c.getSystemService(PowerManager::class.java)?.isInteractive != false
+        }.getOrDefault(true)
 
     fun isBatteryUnrestricted(c: Context): Boolean =
         if (Build.VERSION.SDK_INT < 23) true

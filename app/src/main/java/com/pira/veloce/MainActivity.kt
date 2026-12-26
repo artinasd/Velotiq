@@ -107,6 +107,11 @@ class MainActivity : ComponentActivity() {
         acceptLink(intent)
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) Tunnel.nudgeRecovery()
+    }
+
     private fun acceptLink(source: Intent?) {
         if (source?.action != Intent.ACTION_VIEW) return
         val value = source.dataString.orEmpty()
