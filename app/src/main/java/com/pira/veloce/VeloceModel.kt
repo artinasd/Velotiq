@@ -71,6 +71,48 @@ internal fun prunePingForProfile(
     return ping.filterKeys { it in valid }
 }
 
+/** Outcome phase for the profile refresh modal. */
+enum class RefreshPhase { RUNNING, SUCCESS, PARTIAL, FAILED }
+
+/** Result of refreshing a single subscription source. */
+data class SourceRefreshOutcome(
+    val sourceId: String,
+    val name: String,
+    val ok: Boolean,
+    val serverCount: Int = 0,
+    val previousCount: Int = 0,
+    val error: String? = null,
+)
+
+/** UI state for the in-app profile refresh modal. */
+data class RefreshModalState(
+    val phase: RefreshPhase,
+    val total: Int,
+    val completed: Int = 0,
+    val currentName: String = "",
+    val outcomes: List<SourceRefreshOutcome> = emptyList(),
+)
+
+internal fun resolveRefreshPhase(outcomes: List<SourceRefreshOutcome>): RefreshPhase {
+    if (outcomes.isEmpty()) return RefreshPhase.FAILED
+    val okCount = outcomes.count { it.ok }
+    return when {
+        okCount == outcomes.size -> RefreshPhase.SUCCESS
+        okCount == 0 -> RefreshPhase.FAILED
+        else -> RefreshPhase.PARTIAL
+    }
+}
+
+internal fun refreshErrorSummary(error: Throwable): String =
+    when (error) {
+        is ImportError -> error.message?.takeIf { it.isNotBlank() } ?: "Invalid subscription feed."
+        is java.net.SocketTimeoutException -> "Connection timed out."
+        is java.net.UnknownHostException -> "Could not resolve server address."
+        is javax.net.ssl.SSLException -> "Secure connection (TLS) failed."
+        is java.io.IOException -> "Network connection failed."
+        else -> "Invalid or empty server list."
+    }
+
 /** One installed app, for the per-app proxy picker. */
 data class Installed(val id: String, val label: String, val icon: android.graphics.Bitmap? = null)
 
@@ -90,6 +132,7 @@ data class ScreenState(
     val message: String? = null,
     val imports: Int = 0,
     val serverLabels: ServerListLabels = ServerListLabels(),
+    val refreshModal: RefreshModalState? = null,
 )
 
 /** Main view model (see the file header). */
@@ -98,6 +141,8 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
     val ui = state.asStateFlow()
     private val pending = MutableStateFlow<Incoming?>(null)
     private var reconnectJob: Job? = null
+    private var refreshJob: Job? = null
+    @Volatile private var activeRefreshCall: okhttp3.Call? = null
 
     /**
      * Seamless reconnect after a tunnel-affecting settings change
@@ -202,7 +247,7 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
                                 it.url.isNotBlank() &&
                                     System.currentTimeMillis() - it.updated > 86400000L
                             }
-                        if (expired.isNotEmpty()) refresh(expired)
+                        if (expired.isNotEmpty()) refresh(expired, silent = true)
                     }
                 }
             } catch (_: Exception) {
@@ -456,23 +501,34 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
         while (true) {
             val n = input.read(buf)
             if (n < 0) break
-            check(n + out.size() <= 4194304)
+            if (n + out.size() > 4194304) throw ImportError("Subscription exceeds 4 MiB limit.")
             out.write(buf, 0, n)
         }
         return out.toString("UTF-8")
     }
 
-    private fun fetch(url: String): SubscriptionFeed {
+    private fun fetch(
+        url: String,
+        onCall: ((okhttp3.Call?) -> Unit)? = null,
+    ): SubscriptionFeed {
         val u = Subscriptions.checked(url)
         val req =
             Request.Builder()
                 .url(u)
                 .header("User-Agent", "Veloce/" + BuildConfig.VERSION_NAME)
                 .build()
-        return http.newCall(req).execute().use { r ->
-            check(r.isSuccessful && (!u.isHttps || r.request.url.isHttps))
-            val body = checkNotNull(r.body).byteStream().use(::limited)
-            Subscriptions.feed(body, r.header("profile-title"))
+        val call = http.newCall(req)
+        onCall?.invoke(call)
+        return try {
+            call.execute().use { r ->
+                if (!r.isSuccessful) throw ImportError("Server returned HTTP ${r.code}.")
+                if (u.isHttps && !r.request.url.isHttps)
+                    throw ImportError("HTTPS redirected to insecure HTTP.")
+                val body = checkNotNull(r.body).byteStream().use(::limited)
+                Subscriptions.feed(body, r.header("profile-title"))
+            }
+        } finally {
+            onCall?.invoke(null)
         }
     }
 
@@ -871,33 +927,197 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
         )
     }
 
-    fun refresh(sources: List<Source>) {
-        change(
-            "Refresh failed. Your saved servers are unchanged.",
-            { p ->
-                var failures = 0
-                val list =
-                    p.sources.map { s ->
-                        if (s.url.isBlank() || s !in sources) s
-                        else
-                            try {
-                                val feed = fetch(s.url)
-                                val nodes = parse(feed.body).first
-                                s.copy(
-                                    name = feed.title?.takeIf { s.autoName } ?: s.name,
-                                    updated = System.currentTimeMillis(),
-                                    nodes = nodes,
-                                )
-                            } catch (_: Exception) {
-                                failures++
-                                s
+    fun refresh(sources: List<Source>, silent: Boolean = false) {
+        val targets = sources.filter { it.url.isNotBlank() }
+        if (targets.isEmpty()) return
+        val old = state.value
+        if (old.locked || old.loading || old.busy) return
+        if (!silent && old.testing) stopTesting()
+        if (!silent) {
+            state.update {
+                it.copy(
+                    busy = true,
+                    refreshModal =
+                        RefreshModalState(
+                            phase = RefreshPhase.RUNNING,
+                            total = targets.size,
+                            completed = 0,
+                            currentName = targets.first().name,
+                        ),
+                )
+            }
+        }
+        val launched =
+            viewModelScope.launch {
+                val startedAt = android.os.SystemClock.elapsedRealtime()
+                try {
+                    val outcomes = mutableListOf<SourceRefreshOutcome>()
+                    val updatedById = linkedMapOf<String, Source>()
+                    for ((index, s) in targets.withIndex()) {
+                        ensureActive()
+                        if (!silent) {
+                            state.update { st ->
+                                val modal = st.refreshModal
+                                if (modal?.phase == RefreshPhase.RUNNING)
+                                    st.copy(
+                                        refreshModal =
+                                            modal.copy(
+                                                completed = index,
+                                                currentName = s.name,
+                                                outcomes = outcomes.toList(),
+                                            )
+                                    )
+                                else st
                             }
+                        }
+                        try {
+                            val (updated, count) =
+                                withContext(Dispatchers.IO) {
+                                    val feed = fetch(s.url) { activeRefreshCall = it }
+                                    val nodes = parse(feed.body).first
+                                    val next =
+                                        s.copy(
+                                            name = feed.title?.takeIf { s.autoName } ?: s.name,
+                                            updated = System.currentTimeMillis(),
+                                            nodes = nodes,
+                                        )
+                                    next to nodes.size
+                                }
+                            updatedById[s.id] = updated
+                            outcomes +=
+                                SourceRefreshOutcome(
+                                    sourceId = s.id,
+                                    name = updated.name,
+                                    ok = true,
+                                    serverCount = count,
+                                    previousCount = s.nodes.size,
+                                )
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Throwable) {
+                            if (!currentCoroutineContext().isActive) throw CancellationException()
+                            outcomes +=
+                                SourceRefreshOutcome(
+                                    sourceId = s.id,
+                                    name = s.name,
+                                    ok = false,
+                                    serverCount = s.nodes.size,
+                                    previousCount = s.nodes.size,
+                                    error = refreshErrorSummary(e),
+                                )
+                        }
                     }
-                p.copy(sources = list) to
-                    ("Updated " + (sources.size - failures) + " feeds · " + failures + " failed")
-            },
-            allowConnected = true,
-        )
+                    ensureActive()
+                    if (updatedById.isNotEmpty()) {
+                        val (fixed, labels) =
+                            withContext(Dispatchers.IO) {
+                                val base = state.value.profile
+                                val merged =
+                                    base.copy(
+                                        sources = base.sources.map { updatedById[it.id] ?: it }
+                                    )
+                                if (merged.sources.sumOf { it.nodes.size } > 3000)
+                                    throw ImportError("Total server limit (3,000) exceeded.")
+                                val valid = merged.nodes.map { it.id }.toSet()
+                                val normalized =
+                                    merged.copy(
+                                        selected = if (merged.selected in valid) merged.selected else ""
+                                    )
+                                val nextLabels = ServerListLabels.from(normalized)
+                                Vault.write(app, normalized)
+                                normalized to nextLabels
+                            }
+                        state.update { st ->
+                            st.copy(
+                                profile = fixed,
+                                serverLabels = labels,
+                                ping = prunePingForProfile(st.ping, fixed),
+                            )
+                        }
+                    }
+                    if (!silent) {
+                        val elapsed = android.os.SystemClock.elapsedRealtime() - startedAt
+                        if (elapsed < 420L) delay(420L - elapsed)
+                        ensureActive()
+                        state.update { st ->
+                            st.copy(
+                                busy = false,
+                                refreshModal =
+                                    RefreshModalState(
+                                        phase = resolveRefreshPhase(outcomes),
+                                        total = targets.size,
+                                        completed = targets.size,
+                                        currentName = "",
+                                        outcomes = outcomes,
+                                    ),
+                            )
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    if (!silent) {
+                        state.update { st -> st.copy(busy = false, refreshModal = null) }
+                    }
+                    throw e
+                } catch (e: Throwable) {
+                    if (!silent) {
+                        val summary = refreshErrorSummary(e)
+                        state.update { st ->
+                            st.copy(
+                                busy = false,
+                                refreshModal =
+                                    RefreshModalState(
+                                        phase = RefreshPhase.FAILED,
+                                        total = targets.size,
+                                        completed = targets.size,
+                                        currentName = "",
+                                        outcomes =
+                                            targets.map {
+                                                SourceRefreshOutcome(
+                                                    sourceId = it.id,
+                                                    name = it.name,
+                                                    ok = false,
+                                                    serverCount = it.nodes.size,
+                                                    previousCount = it.nodes.size,
+                                                    error = summary,
+                                                )
+                                            },
+                                    ),
+                            )
+                        }
+                    }
+                } finally {
+                    activeRefreshCall = null
+                    if (refreshJob === coroutineContext[Job]) refreshJob = null
+                }
+            }
+        refreshJob = launched
+    }
+
+    fun cancelRefresh() {
+        activeRefreshCall?.cancel()
+        refreshJob?.cancel()
+        refreshJob = null
+        state.update { it.copy(busy = false, refreshModal = null) }
+    }
+
+    fun dismissRefreshModal() {
+        state.update {
+            if (it.refreshModal?.phase == RefreshPhase.RUNNING) it
+            else it.copy(refreshModal = null)
+        }
+    }
+
+    fun retryFailedRefresh() {
+        val modal = state.value.refreshModal ?: return
+        val failedIds = modal.outcomes.filter { !it.ok }.mapTo(HashSet()) { it.sourceId }
+        val failedSources =
+            state.value.profile.sources.filter { it.id in failedIds && it.url.isNotBlank() }
+        if (failedSources.isNotEmpty()) {
+            state.update { it.copy(busy = false, refreshModal = null) }
+            refresh(failedSources, silent = false)
+        } else {
+            dismissRefreshModal()
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -1132,6 +1352,8 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        activeRefreshCall?.cancel()
+        refreshJob?.cancel()
         if (state.value.testing) stopTesting()
         super.onCleared()
     }

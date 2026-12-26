@@ -6,6 +6,8 @@
 package com.pira.veloce
 
 import android.content.ClipboardManager
+import android.content.Context
+import android.graphics.Typeface
 import android.net.Uri
 import android.text.format.DateUtils
 import android.widget.Toast
@@ -27,18 +29,41 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -634,6 +659,10 @@ fun Servers(
     val remote = remember(p.sources) { p.sources.filter { it.url.isNotEmpty() } }
     val labels = ui.serverLabels
     val canTestAll = labels.testableSources.isNotEmpty()
+    val palette = serverListPalette()
+    val contextForFonts = LocalContext.current
+    val persianBoldFont = remember(contextForFonts) { serverListVazirmatnBold(contextForFonts) }
+    val emojiFlagFont = remember(contextForFonts) { serverListFlagFont(contextForFonts) }
     val sortedNodes = if (fastFirst) remember(p.sources, ui.ping, collapsed) {
         p.sources.filter { it.id !in collapsed }.associate { source ->
             source.id to source.nodes.sortedBy { ui.ping[pingKey(source.id, it.id)]?.median ?: Int.MAX_VALUE }
@@ -731,102 +760,77 @@ fun Servers(
             item(key = "source:${s.id}", contentType = "subscription") {
                 val lang = LocalLang.current
                 val canTest = s.id in labels.testableSources
-                val shape = if (hasBody) RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
-                    else RoundedCornerShape(18.dp)
-                Row(
-                    Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 8.dp)
-                        .clip(shape).background(Panel).border(1.dp, Line, shape)
-                        .padding(start = 10.dp, end = 2.dp, top = 3.dp, bottom = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Row(
-                        Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
-                            .toggleable(value = expanded) { open ->
-                                collapsed = ArrayList(
-                                    if (open) collapsed - s.id else collapsed + s.id
-                                )
-                            }
-                            .heightIn(min = 48.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                            null,
-                            tint = tint,
-                            modifier = Modifier.padding(end = 4.dp).size(20.dp),
+                val type = when {
+                    s.local -> "Local subscription"
+                    s.manual -> "Manual"
+                    s.url.isEmpty() -> "Local"
+                    s.url.startsWith("http:") -> "HTTP"
+                    else -> null
+                }
+                val age = remember(s.updated) {
+                    DateUtils.getRelativeTimeSpanString(
+                        s.updated,
+                        System.currentTimeMillis(),
+                        DateUtils.MINUTE_IN_MILLIS,
+                    )
+                }
+                val countAndAge = s.nodes.size.toString() + tr(lang, " servers · ") + age
+                val meta = if (type != null) tr(lang, type) + " · " + countAndAge else countAndAge
+                val sourceTesting = s.id in ui.testingSources
+                SubscriptionHeader(
+                    title = labels.sourceNames.getValue(s.id),
+                    meta = meta,
+                    expanded = expanded,
+                    hasBody = hasBody,
+                    canTest = canTest,
+                    sourceTesting = sourceTesting,
+                    hasUrl = s.url.isNotEmpty(),
+                    busy = ui.busy,
+                    palette = palette,
+                    persianBoldFont = persianBoldFont,
+                    emojiFlagFont = emojiFlagFont,
+                    onToggle = { open ->
+                        collapsed = ArrayList(if (open) collapsed - s.id else collapsed + s.id)
+                    },
+                    onTest = {
+                        if (sourceTesting) vm.stopTesting() else vm.measureSource(s)
+                    },
+                    onRefresh = { vm.refresh(listOf(s)) },
+                    refreshLabel = tr(lang, "Refresh ") + s.name,
+                ) { dismiss ->
+                    if (s.local)
+                        DropdownMenuItem(
+                            text = { Text(tr(lang, "Add configs")) },
+                            onClick = {
+                                dismiss()
+                                onImport(s.id)
+                            },
+                            enabled = !ui.busy,
                         )
-                        val type = when {
-                            s.local -> "Local subscription"
-                            s.manual -> "Manual"
-                            s.url.isEmpty() -> "Local"
-                            s.url.startsWith("http:") -> "HTTP"
-                            else -> null
-                        }
-                        val age = remember(s.updated) {
-                            DateUtils.getRelativeTimeSpanString(
-                                s.updated,
-                                System.currentTimeMillis(),
-                                DateUtils.MINUTE_IN_MILLIS,
-                            )
-                        }
-                        val countAndAge = s.nodes.size.toString() + tr(lang, " servers · ") + age
-                        TwoLines(
-                            labels.sourceNames.getValue(s.id),
-                            if (type != null) tr(lang, type) + " · " + countAndAge else countAndAge,
-                            translate = false,
-                        )
-                    }
-                    if (canTest) {
-                        val sourceTesting = s.id in ui.testingSources
-                        IconButton(onClick = {
-                            if (sourceTesting) vm.stopTesting() else vm.measureSource(s)
-                        }) {
-                            Icon(
-                                if (sourceTesting) Icons.Outlined.Stop else Icons.Outlined.Speed,
-                                tr(lang, if (sourceTesting) "Stop" else "Real Delay"),
-                                tint = tint,
-                            )
-                        }
-                    }
+                    DropdownMenuItem(
+                        text = { Text(tr(lang, if (s.manual) "Edit server" else "Edit subscription")) },
+                        onClick = {
+                            dismiss()
+                            if (s.manual) onEdit(s) else editing = s
+                        },
+                        enabled = !ui.busy,
+                    )
                     if (s.url.isNotEmpty())
-                        IconButton(onClick = { vm.refresh(listOf(s)) }, enabled = !ui.busy) {
-                            Icon(Icons.Outlined.Refresh, tr(lang, "Refresh ") + s.name, tint = tint)
-                        }
-                    ServerActions { dismiss ->
-                        if (s.local)
-                            DropdownMenuItem(
-                                text = { Text(tr(lang, "Add configs")) },
-                                onClick = {
-                                    dismiss()
-                                    onImport(s.id)
-                                },
-                                enabled = !ui.busy,
-                            )
                         DropdownMenuItem(
-                            text = { Text(tr(lang, if (s.manual) "Edit server" else "Edit subscription")) },
+                            text = { Text(tr(lang, "Copy deep link")) },
                             onClick = {
                                 dismiss()
-                                if (s.manual) onEdit(s) else editing = s
+                                copying = s
                             },
-                            enabled = !ui.busy,
                         )
-                        if (s.url.isNotEmpty())
-                            DropdownMenuItem(
-                                text = { Text(tr(lang, "Copy deep link")) },
-                                onClick = {
-                                    dismiss()
-                                    copying = s
-                                },
-                            )
-                        DropdownMenuItem(
-                            text = { Text(tr(lang, "Remove source"), color = Coral) },
-                            onClick = {
-                                dismiss()
-                                deleting = s
-                            },
-                            enabled = !ui.busy,
-                        )
-                    }
+                    DropdownMenuItem(
+                        text = { Text(tr(lang, "Remove source"), color = Coral) },
+                        onClick = {
+                            dismiss()
+                            deleting = s
+                        },
+                        enabled = !ui.busy,
+                    )
                 }
             }
             if (expanded) {
@@ -834,10 +838,13 @@ fun Servers(
                     item(key = "empty:${s.id}", contentType = "emptySubscription") {
                         Text(
                             tr(LocalLang.current, "This local subscription is empty. Add configs one by one or as a list."),
-                            color = Mist,
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)
-                                .background(Panel, RoundedCornerShape(bottomStart = 18.dp, bottomEnd = 18.dp))
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            color = palette.detail,
+                            fontSize = 12.5.sp,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp)
+                                .clip(RoundedCornerShape(bottomStart = 18.dp, bottomEnd = 18.dp))
+                                .background(Panel)
+                                .subscriptionCardBorder(CardBorderPart.BOTTOM, palette.cardOutline)
+                                .padding(horizontal = 12.dp, vertical = 12.dp),
                         )
                     }
                 itemsIndexed(
@@ -845,13 +852,21 @@ fun Servers(
                     key = { _, node -> "node:${s.id}:${node.id}" },
                     contentType = { _, _ -> "server" },
                 ) { index, node ->
+                    val isSelected = p.selected == node.id
+                    val last = index == displayedNodes.lastIndex
+                    val showDivider =
+                        !last && !isSelected && displayedNodes.getOrNull(index + 1)?.id != p.selected
                     ServerRow(
                         node,
                         labels.rows.getValue(node),
-                        isSelected = p.selected == node.id,
-                        last = index == displayedNodes.lastIndex,
+                        isSelected = isSelected,
+                        last = last,
+                        showDivider = showDivider,
                         delay = ui.ping[pingKey(s.id, node.id)],
                         busy = ui.busy,
+                        palette = palette,
+                        persianBoldFont = persianBoldFont,
+                        emojiFlagFont = emojiFlagFont,
                         onSelect = { vm.select(node.id, onChosen) },
                         onEdit = { onEditNode(s, node) },
                         onTest = { vm.measureNode(s.id, node) },
@@ -1057,12 +1072,499 @@ fun Servers(
     }
 }
 
+private val serverFontLock = Any()
+@Volatile private var serverVazirmatnBoldLoaded = false
+@Volatile private var serverVazirmatnBoldCache: FontFamily? = null
+@Volatile private var serverFlagFontLoaded = false
+@Volatile private var serverFlagFontCache: FontFamily? = null
+
+private fun serverListVazirmatnBold(context: Context): FontFamily? {
+    if (serverVazirmatnBoldLoaded) return serverVazirmatnBoldCache
+    return synchronized(serverFontLock) {
+        if (!serverVazirmatnBoldLoaded) {
+            serverVazirmatnBoldCache =
+                runCatching {
+                    val assets = (context.applicationContext ?: context).assets
+                    FontFamily(Typeface.createFromAsset(assets, "Vazirmatn-Bold.ttf"))
+                }.getOrNull()
+            serverVazirmatnBoldLoaded = true
+        }
+        serverVazirmatnBoldCache
+    }
+}
+
+private fun serverListFlagFont(context: Context): FontFamily? {
+    if (serverFlagFontLoaded) return serverFlagFontCache
+    return synchronized(serverFontLock) {
+        if (!serverFlagFontLoaded) {
+            serverFlagFontCache =
+                runCatching {
+                    val assets = (context.applicationContext ?: context).assets
+                    FontFamily(Typeface.createFromAsset(assets, "flags/Emoji.ttf"))
+                }.getOrNull()
+            serverFlagFontLoaded = true
+        }
+        serverFlagFontCache
+    }
+}
+
+internal enum class ServerTextRunKind { PERSIAN_ARABIC, FLAG }
+
+internal data class ServerTextRun(val start: Int, val end: Int, val kind: ServerTextRunKind)
+
+private fun isPersianArabicCodePoint(cp: Int): Boolean =
+    cp in 0x0600..0x06FF ||
+        cp in 0x0750..0x077F ||
+        cp in 0x08A0..0x08FF ||
+        cp in 0xFB50..0xFDFF ||
+        cp in 0xFE70..0xFEFF
+
+private fun isRegionalIndicator(cp: Int): Boolean = cp in 0x1F1E6..0x1F1FF
+
+internal fun findServerTextRuns(text: String): List<ServerTextRun> {
+    if (text.isEmpty()) return emptyList()
+    val runs = mutableListOf<ServerTextRun>()
+    var i = 0
+    while (i < text.length) {
+        val cp = text.codePointAt(i)
+        val charCount = Character.charCount(cp)
+        if (isRegionalIndicator(cp) && i + charCount < text.length) {
+            val nextCp = text.codePointAt(i + charCount)
+            if (isRegionalIndicator(nextCp)) {
+                val end = i + charCount + Character.charCount(nextCp)
+                runs += ServerTextRun(i, end, ServerTextRunKind.FLAG)
+                i = end
+                continue
+            }
+        }
+        if (isPersianArabicCodePoint(cp)) {
+            val start = i
+            var lastScriptEnd = i + charCount
+            var j = lastScriptEnd
+            while (j < text.length) {
+                val nextCp = text.codePointAt(j)
+                val nextCount = Character.charCount(nextCp)
+                when {
+                    isPersianArabicCodePoint(nextCp) -> {
+                        j += nextCount
+                        lastScriptEnd = j
+                    }
+                    nextCp == ' '.code || nextCp == '\u200C'.code -> {
+                        j += nextCount
+                    }
+                    else -> break
+                }
+            }
+            runs += ServerTextRun(start, lastScriptEnd, ServerTextRunKind.PERSIAN_ARABIC)
+            i = lastScriptEnd
+            continue
+        }
+        i += charCount
+    }
+    return runs
+}
+
+private fun buildStyledServerTitle(
+    text: String,
+    persianBoldFont: FontFamily?,
+    emojiFlagFont: FontFamily?,
+): AnnotatedString = buildAnnotatedString {
+    append(text)
+    if (persianBoldFont == null && emojiFlagFont == null) return@buildAnnotatedString
+    for (run in findServerTextRuns(text)) {
+        when (run.kind) {
+            ServerTextRunKind.PERSIAN_ARABIC ->
+                if (persianBoldFont != null)
+                    addStyle(
+                        SpanStyle(
+                            fontFamily = persianBoldFont,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.5.sp,
+                        ),
+                        run.start,
+                        run.end,
+                    )
+            ServerTextRunKind.FLAG ->
+                if (emojiFlagFont != null)
+                    addStyle(
+                        SpanStyle(fontFamily = emojiFlagFont),
+                        run.start,
+                        run.end,
+                    )
+        }
+    }
+}
+
+private fun buildStyledMeta(text: String, separatorColor: Color): AnnotatedString =
+    buildAnnotatedString {
+        append(text)
+        var idx = text.indexOf('·')
+        while (idx >= 0) {
+            addStyle(SpanStyle(color = separatorColor), idx, idx + 1)
+            idx = text.indexOf('·', idx + 1)
+        }
+    }
+
+private data class ServerListPalette(
+    val cardOutline: Color,
+    val headerDivider: Color,
+    val rowDivider: Color,
+    val detail: Color,
+    val secondary: Color,
+    val separator: Color,
+    val headerStops: Array<Pair<Float, Color>>,
+    val toolbarPillBorder: Color,
+    val toolbarPillDivider: Color,
+    val toolbarPillTop: Color,
+    val toolbarPillBottom: Color,
+    val toolbarPillHighlight: Color,
+    val selectedEdge: Color,
+    val selectedStops: Array<Pair<Float, Color>>,
+    val selectedLabel: Color,
+    val fast: Color,
+    val moderate: Color,
+    val slow: Color,
+)
+
 @Composable
-private fun ServerActions(content: @Composable ColumnScope.(() -> Unit) -> Unit) {
+private fun serverListPalette(): ServerListPalette {
+    val accent = tint
+    val isDark = darkTheme
+    val isDefaultLightBlue = !isDark && accent == lightAccents[DEFAULT_ACCENT]
+    return remember(isDark, accent) {
+        ServerListPalette(
+            cardOutline = if (!isDark) Color(0xffd9e1ef) else Line,
+            headerDivider = if (!isDark) Color(0xffe0e7f2) else Line,
+            rowDivider = if (!isDark) Color(0xffe7ecf5) else Line.copy(alpha = 0.7f),
+            detail = if (!isDark) Color(0xff525f75) else Mist,
+            secondary = if (!isDark) Color(0xff5e6b82) else Mist,
+            separator = if (!isDark) Color(0xff8b97ab) else Mist.copy(alpha = 0.65f),
+            headerStops =
+                if (isDefaultLightBlue)
+                    arrayOf(
+                        0.08f to Color(0xfffcfdff),
+                        0.54f to Color(0xfff8faff),
+                        1f to Color(0xfff0f4fd),
+                    )
+                else
+                    arrayOf(
+                        0.08f to Panel,
+                        0.54f to accent.copy(alpha = if (isDark) 0.035f else 0.025f).compositeOver(Panel),
+                        1f to accent.copy(alpha = if (isDark) 0.08f else 0.06f).compositeOver(Panel),
+                    ),
+            toolbarPillBorder =
+                when {
+                    isDefaultLightBlue -> Color(0xffdfe6f5)
+                    !isDark -> accent.copy(alpha = 0.14f).compositeOver(Line)
+                    else -> Line
+                },
+            toolbarPillDivider =
+                when {
+                    isDefaultLightBlue -> Color(0xffdce4f4)
+                    !isDark -> accent.copy(alpha = 0.12f).compositeOver(Line)
+                    else -> Line
+                },
+            toolbarPillTop =
+                when {
+                    isDefaultLightBlue -> Color(0xfffbfcff)
+                    !isDark -> Panel
+                    else -> accent.copy(alpha = 0.06f).compositeOver(Panel)
+                },
+            toolbarPillBottom =
+                when {
+                    isDefaultLightBlue -> Color(0xfff1f5fe)
+                    !isDark -> accent.copy(alpha = 0.055f).compositeOver(Panel)
+                    else -> accent.copy(alpha = 0.02f).compositeOver(Panel)
+                },
+            toolbarPillHighlight = if (!isDark) Color.White else Color.White.copy(alpha = 0.06f),
+            selectedEdge =
+                when {
+                    isDefaultLightBlue -> Color(0xffdce6fa)
+                    !isDark -> accent.copy(alpha = 0.22f).compositeOver(Panel)
+                    else -> accent.copy(alpha = 0.34f).compositeOver(Panel)
+                },
+            selectedStops =
+                if (isDefaultLightBlue)
+                    arrayOf(
+                        0f to Color(0xffebf1ff),
+                        0.64f to Color(0xfff1f5ff),
+                        1f to Color(0xfff6f8fe),
+                    )
+                else
+                    arrayOf(
+                        0f to accent.copy(alpha = if (isDark) 0.16f else 0.10f).compositeOver(Panel),
+                        0.64f to accent.copy(alpha = if (isDark) 0.10f else 0.06f).compositeOver(Panel),
+                        1f to accent.copy(alpha = if (isDark) 0.05f else 0.03f).compositeOver(Panel),
+                    ),
+            selectedLabel =
+                when {
+                    isDefaultLightBlue -> Color(0xff173c87)
+                    !isDark -> accent.copy(alpha = 0.80f).compositeOver(Ice)
+                    else -> accent
+                },
+            fast = if (!isDark) Color(0xff206847) else Color(0xff86efac),
+            moderate = if (!isDark) Color(0xff825818) else Color(0xfffde047),
+            slow = if (!isDark) Color(0xffa2374a) else Color(0xffff8585),
+        )
+    }
+}
+
+private fun cssLinearGradient(
+    angleDeg: Float,
+    size: Size,
+    vararg colorStops: Pair<Float, Color>,
+): Brush {
+    val rad = Math.toRadians(angleDeg.toDouble())
+    val dx = sin(rad).toFloat()
+    val dy = -cos(rad).toFloat()
+    val halfLength = (abs(dx) * size.width + abs(dy) * size.height) / 2f
+    val center = Offset(size.width / 2f, size.height / 2f)
+    val delta = Offset(dx * halfLength, dy * halfLength)
+    return Brush.linearGradient(
+        colorStops = colorStops,
+        start = center - delta,
+        end = center + delta,
+    )
+}
+
+private enum class CardBorderPart { FULL, TOP, MIDDLE, BOTTOM }
+
+private fun Modifier.subscriptionCardBorder(
+    part: CardBorderPart,
+    outline: Color,
+    radius: Dp = 18.dp,
+    bottomDivider: Color? = null,
+): Modifier = drawWithContent {
+    drawContent()
+    val strokePx = 1.dp.toPx()
+    val half = strokePx / 2f
+    val r = radius.toPx()
+    val w = size.width
+    val h = size.height
+    val stroke = Stroke(width = strokePx, cap = StrokeCap.Butt)
+    when (part) {
+        CardBorderPart.FULL ->
+            drawRoundRect(
+                color = outline,
+                topLeft = Offset(half, half),
+                size = Size(w - strokePx, h - strokePx),
+                cornerRadius = CornerRadius(r - half, r - half),
+                style = stroke,
+            )
+        CardBorderPart.TOP -> {
+            val cr = (r - half).coerceAtLeast(0f)
+            val path = Path().apply {
+                moveTo(half, h)
+                lineTo(half, half + cr)
+                arcTo(Rect(half, half, half + cr * 2f, half + cr * 2f), 180f, 90f, false)
+                lineTo(w - half - cr, half)
+                arcTo(Rect(w - half - cr * 2f, half, w - half, half + cr * 2f), 270f, 90f, false)
+                lineTo(w - half, h)
+            }
+            drawPath(path, outline, style = stroke)
+            if (bottomDivider != null) {
+                drawLine(
+                    color = bottomDivider,
+                    start = Offset(strokePx, h - half),
+                    end = Offset(w - strokePx, h - half),
+                    strokeWidth = strokePx,
+                )
+            }
+        }
+        CardBorderPart.MIDDLE -> {
+            drawLine(outline, Offset(half, 0f), Offset(half, h), strokeWidth = strokePx)
+            drawLine(outline, Offset(w - half, 0f), Offset(w - half, h), strokeWidth = strokePx)
+        }
+        CardBorderPart.BOTTOM -> {
+            val cr = (r - half).coerceAtLeast(0f)
+            val path = Path().apply {
+                moveTo(half, 0f)
+                lineTo(half, h - half - cr)
+                arcTo(Rect(half, h - half - cr * 2f, half + cr * 2f, h - half), 180f, -90f, false)
+                lineTo(w - half - cr, h - half)
+                arcTo(Rect(w - half - cr * 2f, h - half - cr * 2f, w - half, h - half), 90f, -90f, false)
+                lineTo(w - half, 0f)
+            }
+            drawPath(path, outline, style = stroke)
+        }
+    }
+}
+
+@Composable
+private fun SubscriptionHeader(
+    title: String,
+    meta: String,
+    expanded: Boolean,
+    hasBody: Boolean,
+    canTest: Boolean,
+    sourceTesting: Boolean,
+    hasUrl: Boolean,
+    busy: Boolean,
+    palette: ServerListPalette,
+    persianBoldFont: FontFamily?,
+    emojiFlagFont: FontFamily?,
+    onToggle: (Boolean) -> Unit,
+    onTest: () -> Unit,
+    onRefresh: () -> Unit,
+    refreshLabel: String,
+    menuContent: @Composable ColumnScope.(() -> Unit) -> Unit,
+) {
+    val lang = LocalLang.current
+    val shape =
+        if (hasBody) RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
+        else RoundedCornerShape(18.dp)
+    val styledTitle = remember(title, persianBoldFont, emojiFlagFont) {
+        buildStyledServerTitle(title, persianBoldFont, emojiFlagFont)
+    }
+    val styledMeta = remember(meta, palette.separator) {
+        buildStyledMeta(meta, palette.separator)
+    }
+    Row(
+        Modifier.fillMaxWidth()
+            .padding(start = 14.dp, end = 14.dp, top = 8.dp)
+            .clip(shape)
+            .drawWithCache {
+                val bg = cssLinearGradient(120f, size, *palette.headerStops)
+                onDrawBehind { drawRect(bg) }
+            }
+            .subscriptionCardBorder(
+                part = if (hasBody) CardBorderPart.TOP else CardBorderPart.FULL,
+                outline = palette.cardOutline,
+                bottomDivider = if (hasBody) palette.headerDivider else null,
+            )
+            .heightIn(min = 54.dp)
+            .padding(start = 8.dp, end = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            Modifier.weight(1f)
+                .clip(RoundedCornerShape(9.dp))
+                .toggleable(value = expanded, onValueChange = onToggle)
+                .heightIn(min = 48.dp)
+                .padding(start = 1.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            Icon(
+                if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                null,
+                tint = tint,
+                modifier = Modifier.size(18.dp),
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    styledTitle,
+                    fontSize = 15.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    lineHeight = 20.sp,
+                    color = Ice,
+                )
+                Text(
+                    styledMeta,
+                    fontSize = 11.5.sp,
+                    lineHeight = 15.sp,
+                    color = palette.detail,
+                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+                )
+            }
+        }
+        Row(Modifier.height(48.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (canTest || hasUrl) {
+                Row(
+                    Modifier.drawBehind {
+                        val insetX = 5.dp.toPx()
+                        val insetY = 9.dp.toPx()
+                        val strokePx = 1.dp.toPx()
+                        val half = strokePx / 2f
+                        val pillLeft = insetX
+                        val pillTop = insetY
+                        val pillW = (size.width - insetX * 2f).coerceAtLeast(0f)
+                        val pillH = (size.height - insetY * 2f).coerceAtLeast(0f)
+                        val cr = CornerRadius(10.dp.toPx())
+                        val pillFill =
+                            Brush.verticalGradient(
+                                colors = listOf(palette.toolbarPillTop, palette.toolbarPillBottom),
+                                startY = pillTop,
+                                endY = pillTop + pillH,
+                            )
+                        drawRoundRect(
+                            brush = pillFill,
+                            topLeft = Offset(pillLeft, pillTop),
+                            size = Size(pillW, pillH),
+                            cornerRadius = cr,
+                        )
+                        drawLine(
+                            color = palette.toolbarPillHighlight,
+                            start = Offset(pillLeft + 10.dp.toPx(), pillTop + strokePx),
+                            end = Offset(pillLeft + pillW - 10.dp.toPx(), pillTop + strokePx),
+                            strokeWidth = strokePx,
+                        )
+                        drawRoundRect(
+                            color = palette.toolbarPillBorder,
+                            topLeft = Offset(pillLeft + half, pillTop + half),
+                            size = Size((pillW - strokePx).coerceAtLeast(0f), (pillH - strokePx).coerceAtLeast(0f)),
+                            cornerRadius = CornerRadius(10.dp.toPx() - half),
+                            style = Stroke(strokePx),
+                        )
+                        if (canTest && hasUrl) {
+                            val divInsetY = 17.dp.toPx()
+                            val cx = size.width / 2f
+                            drawLine(
+                                color = palette.toolbarPillDivider,
+                                start = Offset(cx, divInsetY),
+                                end = Offset(cx, size.height - divInsetY),
+                                strokeWidth = strokePx,
+                            )
+                        }
+                    },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (canTest) {
+                        IconButton(onClick = onTest, modifier = Modifier.size(48.dp)) {
+                            Icon(
+                                if (sourceTesting) Icons.Outlined.Stop else Icons.Outlined.Speed,
+                                tr(lang, if (sourceTesting) "Stop" else "Real Delay"),
+                                tint = tint,
+                                modifier = Modifier.size(19.dp),
+                            )
+                        }
+                    }
+                    if (hasUrl) {
+                        IconButton(
+                            onClick = onRefresh,
+                            enabled = !busy,
+                            modifier = Modifier.size(48.dp),
+                        ) {
+                            Icon(
+                                Icons.Outlined.Refresh,
+                                refreshLabel,
+                                tint = if (!busy) tint else palette.detail.copy(alpha = 0.45f),
+                                modifier = Modifier.size(19.dp),
+                            )
+                        }
+                    }
+                }
+            }
+            ServerActions(iconTint = palette.detail, iconSize = 19.dp, content = menuContent)
+        }
+    }
+}
+
+@Composable
+private fun ServerActions(
+    iconTint: Color = Mist,
+    iconSize: Dp = 24.dp,
+    content: @Composable ColumnScope.(() -> Unit) -> Unit,
+) {
     var open by remember { mutableStateOf(false) }
     Box {
-        IconButton(onClick = { open = true }) {
-            Icon(Icons.Outlined.MoreVert, tr(LocalLang.current, "More options"), tint = Mist)
+        IconButton(onClick = { open = true }, modifier = Modifier.size(48.dp)) {
+            Icon(
+                Icons.Outlined.MoreVert,
+                tr(LocalLang.current, "More options"),
+                tint = iconTint,
+                modifier = Modifier.size(iconSize),
+            )
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             content { open = false }
@@ -1076,54 +1578,145 @@ private fun ServerRow(
     label: ServerRowLabel,
     isSelected: Boolean,
     last: Boolean,
+    showDivider: Boolean,
     delay: Delay?,
     busy: Boolean,
+    palette: ServerListPalette,
+    persianBoldFont: FontFamily?,
+    emojiFlagFont: FontFamily?,
     onSelect: () -> Unit,
     onEdit: () -> Unit,
     onTest: () -> Unit,
 ) {
     val lang = LocalLang.current
+    val layoutDirection = LocalLayoutDirection.current
     val canTest = label.canTest
     val ping = if (canTest) delay?.median?.takeIf { it >= 0 } else null
     var menuOpen by remember { mutableStateOf(false) }
-    val inset = Modifier.fillMaxWidth().padding(horizontal = 20.dp)
-    val edge = if (last) inset.clip(RoundedCornerShape(bottomStart = 18.dp, bottomEnd = 18.dp)) else inset
-    Column(edge.background(Panel)) {
+    val styledName = remember(label.name, persianBoldFont, emojiFlagFont) {
+        buildStyledServerTitle(label.name, persianBoldFont, emojiFlagFont)
+    }
+    val styledDetail = remember(label.detail, palette.separator) {
+        buildStyledMeta(label.detail, palette.separator)
+    }
+    val inset = Modifier.fillMaxWidth().padding(horizontal = 14.dp)
+    val edge =
+        if (last) inset.clip(RoundedCornerShape(bottomStart = 18.dp, bottomEnd = 18.dp))
+        else inset
+    Column(
+        edge.background(Panel).subscriptionCardBorder(
+            part = if (last) CardBorderPart.BOTTOM else CardBorderPart.MIDDLE,
+            outline = palette.cardOutline,
+        )
+    ) {
         Box(
             Modifier.fillMaxWidth()
-                .background(if (isSelected) tint.copy(.09f).compositeOver(Panel) else Panel)
+                .then(
+                    if (isSelected) {
+                        Modifier.drawBehind {
+                            val insetX = 4.dp.toPx()
+                            val insetY = 3.dp.toPx()
+                            val strokePx = 1.dp.toPx()
+                            val half = strokePx / 2f
+                            val cardW = (size.width - insetX * 2f).coerceAtLeast(0f)
+                            val cardH = (size.height - insetY * 2f).coerceAtLeast(0f)
+                            val cr = CornerRadius(9.dp.toPx())
+                            val fill = cssLinearGradient(100f, Size(cardW, cardH), *palette.selectedStops)
+                            drawRoundRect(
+                                brush = fill,
+                                topLeft = Offset(insetX, insetY),
+                                size = Size(cardW, cardH),
+                                cornerRadius = cr,
+                            )
+                            drawRoundRect(
+                                color = palette.selectedEdge,
+                                topLeft = Offset(insetX + half, insetY + half),
+                                size = Size((cardW - strokePx).coerceAtLeast(0f), (cardH - strokePx).coerceAtLeast(0f)),
+                                cornerRadius = CornerRadius(9.dp.toPx() - half),
+                                style = Stroke(strokePx),
+                            )
+                            val barW = 2.dp.toPx()
+                            val barH = 16.dp.toPx()
+                            val barX =
+                                if (layoutDirection == LayoutDirection.Rtl) size.width - 5.dp.toPx() - barW
+                                else 5.dp.toPx()
+                            drawRoundRect(
+                                color = palette.selectedLabel,
+                                topLeft = Offset(barX, (size.height - barH) / 2f),
+                                size = Size(barW, barH),
+                                cornerRadius = CornerRadius(2.dp.toPx()),
+                            )
+                        }
+                    } else Modifier
+                )
                 .semantics { selected = isSelected }
                 .combinedClickable(
                     onClick = onSelect,
                     onLongClick = { menuOpen = true },
                     onLongClickLabel = tr(lang, "More options"),
                 )
-                .heightIn(min = 48.dp)
+                .heightIn(min = 50.dp)
                 .padding(horizontal = 12.dp, vertical = 5.dp),
             contentAlignment = Alignment.CenterStart,
         ) {
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
             ) {
-                TwoLines(
-                    label.name,
-                    label.detail,
+                Column(
                     Modifier.weight(1f),
-                    translate = false,
-                )
-                Text(
-                    text = if (ping == null) "n/a" else "$ping ms",
-                    color = when {
-                        ping == null -> Mist
-                        ping < 400 -> if (darkTheme) Color(0xff86efac) else Color(0xff166534)
-                        ping <= 800 -> if (darkTheme) Color(0xfffde047) else Color(0xff805b00)
-                        else -> if (darkTheme) Color(0xffff8585) else Color(0xffb91c1c)
-                    },
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                )
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        styledName,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        lineHeight = 19.sp,
+                        color = if (isSelected) palette.selectedLabel else Ice,
+                    )
+                    Text(
+                        styledDetail,
+                        fontSize = 11.5.sp,
+                        lineHeight = 15.sp,
+                        color = palette.detail,
+                        style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+                    )
+                }
+                if (ping == null) {
+                    Text(
+                        text = "n/a",
+                        color = palette.secondary,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Normal,
+                        lineHeight = 16.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                } else {
+                    val pingText = remember(ping) {
+                        buildAnnotatedString {
+                            pushStyle(SpanStyle(fontSize = 12.sp, fontWeight = FontWeight.SemiBold))
+                            append(ping.toString())
+                            pop()
+                            pushStyle(SpanStyle(fontSize = 10.5.sp, fontWeight = FontWeight.Medium))
+                            append(" ms")
+                            pop()
+                        }
+                    }
+                    Text(
+                        text = pingText,
+                        color = when {
+                            ping < 400 -> palette.fast
+                            ping <= 800 -> palette.moderate
+                            else -> palette.slow
+                        },
+                        lineHeight = 16.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                        style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+                    )
+                }
             }
             if (menuOpen) {
                 val editLabel = when {
@@ -1151,6 +1744,83 @@ private fun ServerRow(
                 }
             }
         }
-        if (!last) HorizontalDivider(color = Line, modifier = Modifier.padding(horizontal = 12.dp))
+        if (showDivider)
+            HorizontalDivider(
+                thickness = 1.dp,
+                color = palette.rowDivider,
+                modifier = Modifier.padding(horizontal = 12.dp),
+            )
+    }
+}
+
+@Preview(showBackground = true, backgroundColor = 0xffe9edf6, widthDp = 366, heightDp = 640)
+@Composable
+private fun SubscriptionListPreview() {
+    val accent = lightAccents[DEFAULT_ACCENT]
+    val sampleRows = listOf(
+        Triple(Node("1", "اشتراک ویژه 🏅 | کانال آرتیک: @ArtiqVPN", "vless", "", 80, "{}"), "VLESS · 80 · Plain", null),
+        Triple(Node("2", "🇩🇪 Germany", "vless", "", 65409, "{}"), "VLESS · 65409", 128),
+        Triple(Node("3", "🇩🇪 Germany2", "vless", "", 52366, "{}"), "VLESS · 52366", 426),
+        Triple(Node("4", "🇩🇪 Germany3", "vless", "", 57766, "{}"), "VLESS · 57766", null),
+        Triple(Node("5", "🇫🇷 France", "vless", "", 9742, "{}"), "VLESS · 9742", 172),
+        Triple(Node("6", "🇺🇸 USA", "vless", "", 12747, "{}"), "VLESS · 12747", 812),
+        Triple(Node("7", "🇩🇪 CDN - Germany 1", "vless", "", 2083, "{}"), "VLESS · 2083", 208),
+        Triple(Node("8", "🇩🇪 CDN - Germany 2", "vless", "", 2083, "{}"), "VLESS · 2083", 263),
+    )
+    MaterialTheme(
+        colorScheme = lightColorScheme(
+            primary = accent,
+            onPrimary = Color.White,
+            background = Color(0xffe9edf6),
+            surface = Color.White,
+            onBackground = Color(0xff141826),
+            onSurface = Color(0xff141826),
+        )
+    ) {
+        CompositionLocalProvider(LocalContentColor provides Color(0xff141826)) {
+            val palette = serverListPalette()
+            val ctx = LocalContext.current
+            val persianFont = serverListVazirmatnBold(ctx)
+            val flagFont = serverListFlagFont(ctx)
+            Column(Modifier.fillMaxSize().background(Color(0xffe9edf6)).padding(vertical = 8.dp)) {
+                SubscriptionHeader(
+                    title = "ArtiqVPN | UL",
+                    meta = "8 servers · 4 hours ago",
+                    expanded = true,
+                    hasBody = true,
+                    canTest = true,
+                    sourceTesting = false,
+                    hasUrl = true,
+                    busy = false,
+                    palette = palette,
+                    persianBoldFont = persianFont,
+                    emojiFlagFont = flagFont,
+                    onToggle = {},
+                    onTest = {},
+                    onRefresh = {},
+                    refreshLabel = "Refresh",
+                ) {}
+                sampleRows.forEachIndexed { index, (node, detail, ping) ->
+                    val isSelected = node.id == "2"
+                    val last = index == sampleRows.lastIndex
+                    val showDivider = !last && !isSelected && sampleRows[index + 1].first.id != "2"
+                    ServerRow(
+                        n = node,
+                        label = ServerRowLabel(node.name, detail, canTest = true),
+                        isSelected = isSelected,
+                        last = last,
+                        showDivider = showDivider,
+                        delay = ping?.let { Delay(median = it, success = 1) },
+                        busy = false,
+                        palette = palette,
+                        persianBoldFont = persianFont,
+                        emojiFlagFont = flagFont,
+                        onSelect = {},
+                        onEdit = {},
+                        onTest = {},
+                    )
+                }
+            }
+        }
     }
 }

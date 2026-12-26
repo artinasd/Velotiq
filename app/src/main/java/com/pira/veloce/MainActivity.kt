@@ -565,7 +565,7 @@ fun Veloce(vm: VeloceModel) {
                                 4 -> Apps(ui, vm) { showApps = false }
                             }
                         }
-                        if (ui.busy)
+                        if (ui.busy && ui.refreshModal == null)
                             LinearProgressIndicator(
                                 Modifier.fillMaxWidth().align(Alignment.TopCenter)
                             )
@@ -678,6 +678,14 @@ fun Veloce(vm: VeloceModel) {
                             Text(tr(LocalLang.current, "Cancel"))
                         }
                     },
+                )
+            }
+            ui.refreshModal?.let { modal ->
+                ProfileRefreshModal(
+                    state = modal,
+                    onCancel = vm::cancelRefresh,
+                    onDismiss = vm::dismissRefreshModal,
+                    onRetry = vm::retryFailedRefresh,
                 )
             }
             if (plainDialog)
