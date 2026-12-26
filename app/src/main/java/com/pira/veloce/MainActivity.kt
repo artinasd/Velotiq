@@ -425,7 +425,7 @@ fun Veloce(vm: VeloceModel) {
                                         onImport = { localId -> add(localId) },
                                         // External link presets URL (type 0).
                                         onImportUrl = { add(null, 0) },
-                                        onChosen = { homeList.requestScrollToItem(0) },
+                                        onChosen = {},
                                         onEdit = { src ->
                                             val node = src?.nodes?.singleOrNull()
                                             when {
