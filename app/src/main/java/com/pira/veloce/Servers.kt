@@ -1825,6 +1825,13 @@ private fun ServerActions(
     }
 }
 
+internal fun isProvenUnavailablePing(canTest: Boolean, delay: Delay?): Boolean =
+    canTest &&
+        delay != null &&
+        !delay.busy &&
+        (delay.median == null || delay.median < 0) &&
+        delay.problem != "Stopped"
+
 @Composable
 private fun ServerRow(
     n: Node,
@@ -1968,17 +1975,7 @@ private fun ServerRow(
                         maxLines = 1,
                         softWrap = false,
                     )
-                } else if (ping == null) {
-                    Text(
-                        text = "n/a",
-                        color = palette.secondary,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Normal,
-                        lineHeight = 16.sp,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                } else {
+                } else if (ping != null) {
                     val pingText = remember(ping) {
                         buildAnnotatedString {
                             pushStyle(SpanStyle(fontSize = 12.sp, fontWeight = FontWeight.SemiBold))
@@ -2000,6 +1997,16 @@ private fun ServerRow(
                         maxLines = 1,
                         softWrap = false,
                         style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+                    )
+                } else if (isProvenUnavailablePing(canTest, delay)) {
+                    Text(
+                        text = "n/a",
+                        color = palette.secondary,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Normal,
+                        lineHeight = 16.sp,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
             }

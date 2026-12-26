@@ -103,4 +103,19 @@ class PingFeedbackTest {
         val pruned = pruneSourcePingProgress(progress, remaining)
         assertEquals(setOf("subA"), pruned.keys)
     }
+
+    @Test
+    fun isProvenUnavailablePingOnlyShowsNaAfterFailedProbe() {
+        assertFalse(isProvenUnavailablePing(canTest = true, delay = null))
+        assertFalse(isProvenUnavailablePing(canTest = false, delay = Delay(problem = "Failed")))
+        assertFalse(isProvenUnavailablePing(canTest = true, delay = Delay(busy = true)))
+        assertFalse(isProvenUnavailablePing(canTest = true, delay = Delay(busy = true, batch = true)))
+        assertFalse(isProvenUnavailablePing(canTest = true, delay = Delay(median = 0)))
+        assertFalse(isProvenUnavailablePing(canTest = true, delay = Delay(median = 120)))
+        assertFalse(isProvenUnavailablePing(canTest = true, delay = Delay(problem = "Stopped")))
+
+        assertTrue(isProvenUnavailablePing(canTest = true, delay = Delay(problem = "Failed")))
+        assertTrue(isProvenUnavailablePing(canTest = true, delay = Delay(problem = "Timeout")))
+        assertTrue(isProvenUnavailablePing(canTest = true, delay = Delay(median = -1)))
+    }
 }
