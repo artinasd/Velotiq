@@ -30,7 +30,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 @Composable
-private fun Pick(
+internal fun Pick(
     label: String,
     value: String,
     options: List<String>,
@@ -204,11 +204,32 @@ private fun Field(
         edit(null)
     }
     when {
+        name == "alpn" -> AlpnField(current) { value ->
+            if (value == null) clear() else { errors.remove(path); edit(value) }
+        }
+        name in setOf("headers", "extra_headers") && (current == null || current is JSONObject) ->
+            HeaderFields(current, edit) { problem ->
+                if (problem == null) errors.remove(path) else errors[path] = problem
+            }
+        name in setOf("insecure", "allow_insecure", "allowInsecure") && type == "boolean" ->
+            Column {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("allowInsecure", Modifier.weight(1f))
+                    Switch(
+                        checked = current == true,
+                        onCheckedChange = { enabled -> errors.remove(path); edit(enabled) },
+                    )
+                }
+                if (current == true) Text(tr(LocalLang.current, "Certificate verification is disabled."),
+                    color = Coral, fontSize = 12.sp)
+            }
         depth < 5 && typed.isNotEmpty() ->
             Group(label, current != null, { clear() }) {
-                Pick("Type", variant, typed.map(cat::typeOf)) { newType ->
-                    clear()
-                    edit(JSONObject().put("type", newType))
+                Pick("Type", variant, listOf("") + typed.map(cat::typeOf), emptyLabel = "None") { newType ->
+                    if (newType != variant) {
+                        clear()
+                        if (newType.isNotBlank()) edit(JSONObject().put("type", newType))
+                    }
                 }
                 if (obj != null && variant.isNotBlank())
                     key(variant) {
@@ -631,7 +652,7 @@ fun ManualDialog(
                     Text(
                         tr(
                             LocalLang.current,
-                            "The form schema could not load. Enter a sing-box JSON object.",
+                            "The form schema could not load. Enter a JSON object.",
                         ),
                         color = Violet,
                     )
@@ -724,7 +745,7 @@ fun ManualDialog(
                     Text(
                         tr(
                             LocalLang.current,
-                            "Paste a trusted sing-box document with tagged outbounds or endpoints. Its DNS and routes take precedence, including direct routes. Veloce owns the TUN, LAN sharing and logs. Rename TUN rule references to vpn-in.",
+                            "Paste a trusted JSON configuration with tagged outbounds or endpoints. The core imports the server and its dependencies; Veloce manages the tunnel, DNS, routing, LAN sharing and logs.",
                         ),
                         color = Violet,
                         fontSize = 13.sp,
@@ -737,7 +758,7 @@ fun ManualDialog(
                             raw = it
                             error = ""
                         },
-                        label = { Text(tr(LocalLang.current, "sing-box JSON")) },
+                        label = { Text("JSON") },
                         minLines = 12,
                         maxLines = 22,
                         modifier = Modifier.fillMaxWidth(),

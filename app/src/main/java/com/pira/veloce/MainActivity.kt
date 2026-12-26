@@ -149,6 +149,7 @@ fun Veloce(vm: VeloceModel) {
         }
     }
     var showApps by rememberSaveable { mutableStateOf(false) }
+    var showLogs by rememberSaveable { mutableStateOf(false) }
     var plainDialog by remember { mutableStateOf(false) }
     var permissionPending by rememberSaveable { mutableStateOf(false) }
     val consent =
@@ -249,7 +250,13 @@ fun Veloce(vm: VeloceModel) {
         }
         lastImport = ui.imports
     }
-    BackHandler(enabled = tab != 0 || showApps) { if (showApps) showApps = false else tab = 0 }
+    BackHandler(enabled = tab != 0 || showApps || showLogs) {
+        when {
+            showLogs -> showLogs = false
+            showApps -> showApps = false
+            else -> tab = 0
+        }
+    }
     val rtlFont = if (langOf(ui.profile.policy.language).rtl) vazirmatn(c) else null
     MaterialTheme(
         typography =
@@ -379,7 +386,7 @@ fun Veloce(vm: VeloceModel) {
                 ) {
                     Box(Modifier.weight(1f).widthIn(max = 680.dp).fillMaxWidth()) {
                         AnimatedContent(
-                            targetState = if (showApps) 4 else tab,
+                            targetState = when { showLogs -> 5; showApps -> 4; else -> tab },
                             transitionSpec = { fadeIn() togetherWith fadeOut() },
                             label = "Screen",
                         ) { index ->
@@ -392,6 +399,7 @@ fun Veloce(vm: VeloceModel) {
                                         onAdd = { add() },
                                         onServers = { tab = 1 },
                                         onRouting = { tab = 2 },
+                                        onLogs = { showLogs = true },
                                         ping =
                                             chosen?.takeIf {
                                                 it.id == session.id &&
@@ -475,6 +483,7 @@ fun Veloce(vm: VeloceModel) {
                                     }
                                 3 -> Settings(ui, vm)
                                 4 -> Apps(ui, vm) { showApps = false }
+                                5 -> LogPage(ui.profile.policy, session) { showLogs = false }
                             }
                         }
                         if (ui.busy)
@@ -482,7 +491,7 @@ fun Veloce(vm: VeloceModel) {
                                 Modifier.fillMaxWidth().align(Alignment.TopCenter)
                             )
                     }
-                    if (!showApps) Navigation(tab) { tab = it }
+                    if (!showApps && !showLogs) Navigation(tab) { tab = it }
                 }
             }
             if (importing)

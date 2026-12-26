@@ -34,6 +34,7 @@ jump straight to the guide you need.
 | --- | --- |
 | [Building](Building.md) | Build from source, requirements, CI core cache, signing and releases |
 | [Testing](Testing.md) | Automated checks, device matrix and the release checklist |
+| [Android connection hardening](Android-Connection-Hardening.md) | 1.0.60 service/DNS hardening, what changed and its limits, device acceptance checklist |
 | [Contributing](../CONTRIBUTING.md) | Code style, tests and pull request rules |
 
 ## Elsewhere

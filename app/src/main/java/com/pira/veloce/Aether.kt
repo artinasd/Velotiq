@@ -498,6 +498,9 @@ class AetherSession(
 
     fun lastLog(): String = lines().takeLast(3).joinToString(" · ")
 
+    /** Signal immediately; the owning worker performs the blocking reap. */
+    fun requestStop() { runCatching { process.destroy() } }
+
     fun stop() {
         if (alive()) {
             process.destroy()
@@ -767,9 +770,7 @@ object AetherRuntime {
      */
     fun cancelConnect() {
         connectCancel.set(true)
-        val session = tunnel
-        tunnel = null
-        session?.stop()
+        tunnel?.requestStop()
     }
 
     /**
@@ -903,8 +904,6 @@ object AetherRuntime {
 
     fun cancelProbe() {
         probeCancel.set(true)
-        val session = probe
-        probe = null
-        session?.stop()
+        probe?.requestStop()
     }
 }

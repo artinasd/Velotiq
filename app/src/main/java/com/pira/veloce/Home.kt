@@ -35,6 +35,7 @@ import kotlin.math.*
 import kotlinx.coroutines.delay
 
 /** The Home screen (see the file header). */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun Home(
     p: Profile,
@@ -46,15 +47,16 @@ fun Home(
     onPower: () -> Unit,
     ping: Delay? = null,
     onPing: () -> Unit = {},
+    onLogs: () -> Unit = {},
 ) {
     val lang = LocalLang.current
     val node = p.current
     val phase = session.phase
     val active = phase == Phase.ON
-    var duration by remember(session) { mutableLongStateOf(0L) }
-    var down by remember(session) { mutableLongStateOf(0L) }
-    var up by remember(session) { mutableLongStateOf(0L) }
-    LaunchedEffect(session) {
+    var duration by remember(session.started, session.phase) { mutableLongStateOf(0L) }
+    var down by remember(session.started, session.phase) { mutableLongStateOf(0L) }
+    var up by remember(session.started, session.phase) { mutableLongStateOf(0L) }
+    LaunchedEffect(session.started, session.phase) {
         while (active) {
             duration = (SystemClock.elapsedRealtime() - session.started) / 1000L
             val uid = Process.myUid()
@@ -110,6 +112,15 @@ fun Home(
                 Modifier.fillMaxWidth().padding(22.dp, 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                Row(
+                    Modifier.weight(1f).combinedClickable(
+                        onClick = {},
+                        onDoubleClick = onLogs,
+                        onLongClick = onLogs,
+                        onLongClickLabel = tr(lang, "Connection logs"),
+                    ),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                 val ac = tint
                 Canvas(Modifier.size(35.dp)) {
                     val w = size.width
@@ -141,8 +152,9 @@ fun Home(
                     fontSize = 24.sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = if (langOf(lang).rtl) 0.sp else (-.8).sp,
-                    modifier = Modifier.padding(start = 9.dp).weight(1f),
+                    modifier = Modifier.padding(start = 9.dp),
                 )
+                }
                 RoundIcon(Icons.Outlined.Add, "Import subscription", onAdd)
             }
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -395,20 +407,19 @@ fun Home(
  */
 @Composable
 private fun ConnectingSpinner(motion: Boolean, modifier: Modifier = Modifier) {
-    val t =
+    val phaseState =
         if (motion) {
             val transition = rememberInfiniteTransition(label = "Connecting")
-            val phase by
-                transition.animateFloat(
+            transition.animateFloat(
                     0f,
                     1f,
                     infiniteRepeatable(tween(1100, easing = LinearEasing)),
                     label = "ConnectingPhase",
                 )
-            phase
-        } else .125f
+        } else null
     val accent = tint
     Canvas(modifier) {
+        val t = phaseState?.value ?: .125f
         val stroke = size.minDimension * .075f
         val inset = stroke / 2f
         val arcSize = Size(size.width - stroke, size.height - stroke)
@@ -452,13 +463,12 @@ private fun ConnectingSpinner(motion: Boolean, modifier: Modifier = Modifier) {
 
 @Composable
 private fun Halo(active: Boolean, starting: Boolean, motion: Boolean) {
-    val color by animateColorAsState(if (active) tint else Violet, tween(520), label = "Glow")
+    val colorState = animateColorAsState(if (active) tint else Violet, tween(520), label = "Glow")
     val mint = tint
-    val t =
+    val phaseState =
         if (motion) {
             val transition = rememberInfiniteTransition(label = "Pulse")
-            val phase by
-                transition.animateFloat(
+            transition.animateFloat(
                     0f,
                     1f,
                     infiniteRepeatable(
@@ -469,9 +479,15 @@ private fun Halo(active: Boolean, starting: Boolean, motion: Boolean) {
                     ),
                     label = "Phase",
                 )
-            phase
-        } else .125f
+        } else null
+    val strands = remember { List(28) { Path() } }
+    val tickDirections = remember { List(72) { i ->
+        val a = i * PI.toFloat() / 36f
+        Offset(cos(a), sin(a))
+    } }
     Canvas(Modifier.fillMaxSize()) {
+        val color = colorState.value
+        val t = phaseState?.value ?: .125f
         val r = size.minDimension * .265f
         val x = center.x
         val y = center.y
@@ -486,9 +502,14 @@ private fun Halo(active: Boolean, starting: Boolean, motion: Boolean) {
             r * 2.35f,
         )
         // Continuous strands bend around the power switch and fade at the edges.
+        val strandBrush = Brush.horizontalGradient(listOf(
+            Color.Transparent, Violet.copy(.22f), color.copy(.09f), mint.copy(.23f), Color.Transparent,
+        ))
+        val strandStroke = Stroke(.72.dp.toPx())
         for (k in 0..27) {
             val j = k / 27f
-            val path = Path()
+            val path = strands[k]
+            path.reset()
             for (i in 0..96) {
                 val h = i / 96f
                 val dx = (h - .5f) * size.width
@@ -499,16 +520,8 @@ private fun Halo(active: Boolean, starting: Boolean, motion: Boolean) {
             }
             drawPath(
                 path,
-                Brush.horizontalGradient(
-                    listOf(
-                        Color.Transparent,
-                        Violet.copy(.22f),
-                        color.copy(.09f),
-                        mint.copy(.23f),
-                        Color.Transparent,
-                    )
-                ),
-                style = Stroke(.72.dp.toPx()),
+                strandBrush,
+                style = strandStroke,
             )
         }
         fun arc(scale: Float, start: Float, sweep: Float, paint: Brush, w: Float) {
@@ -529,8 +542,7 @@ private fun Halo(active: Boolean, starting: Boolean, motion: Boolean) {
             style = Stroke(1.dp.toPx()),
         )
         for (i in 0..71) {
-            val a = i * PI.toFloat() / 36f
-            val dir = Offset(cos(a), sin(a))
+            val dir = tickDirections[i]
             drawLine(
                 if (i % 6 == 0) color.copy(.7f) else Mist.copy(.24f),
                 center + dir * (r * 1.35f),

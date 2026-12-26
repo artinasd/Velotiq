@@ -17,6 +17,11 @@ import com.hiddify.core.api.v2.hcore.UrlTestRequest
 import com.hiddify.core.api.v2.hcore.ChangeHiddifySettingsRequest
 import com.hiddify.core.api.v2.hcore.CoreClient
 import com.hiddify.core.api.v2.hcore.CoreStates
+import com.hiddify.core.api.v2.hcore.LogLevel
+import com.hiddify.core.api.v2.hcore.LogRequest
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import com.hiddify.core.api.v2.hcore.StartRequest
 import com.hiddify.core.api.v2.hcore.ParseRequest
 import com.hiddify.core.api.v2.hcore.SelectOutboundRequest
@@ -85,7 +90,50 @@ object Core {
         )
     }
 
-    private fun client(port: Int, callTimeoutMs: Long = 0): CoreClient {
+    private var logJob: Job? = null
+    private val tunnelGeneration = AtomicLong()
+    private val logScope = CoroutineScope(Dispatchers.IO + kotlinx.coroutines.SupervisorJob())
+
+    private fun startLogStream(level: String) {
+        logJob?.cancel()
+        if (level == "off") return
+        val minimum = when (level) {
+            "trace" -> LogLevel.TRACE
+            "debug" -> LogLevel.DEBUG
+            "info" -> LogLevel.INFO
+            "error" -> LogLevel.ERROR
+            "fatal", "panic" -> LogLevel.FATAL
+            else -> LogLevel.WARNING
+        }
+        val generation = tunnelGeneration.get()
+        logJob = logScope.launch {
+            val channels = runCatching { client(BG_PORT).LogListener().execute() }.getOrElse {
+                TunnelLogs.event("warn", "Could not open core log stream.")
+                return@launch
+            }
+            val (send, receive) = channels
+            try {
+                send.send(LogRequest(level = minimum))
+                send.close()
+                for (line in receive) {
+                    if (generation != tunnelGeneration.get()) break
+                    TunnelLogs.event(line.level.name.lowercase(), line.message, line.type.name)
+                }
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                // Normal on disconnect/reconnect.
+            } catch (_: Exception) {
+                if (generation == tunnelGeneration.get())
+                    TunnelLogs.event("warn", "Core log stream closed.", "APP")
+            } finally {
+                runCatching { send.close() }
+                receive.cancel()
+            }
+        }
+    }
+
+    private val clients = mutableMapOf<Pair<Int, Long>, CoreClient>()
+    private fun client(port: Int, callTimeoutMs: Long = 0): CoreClient = synchronized(clients) {
+        clients.getOrPut(port to callTimeoutMs) {
         val http =
             OkHttpClient.Builder()
                 .protocols(listOf(Protocol.H2_PRIOR_KNOWLEDGE))
@@ -94,11 +142,12 @@ object Core {
                 .readTimeout(0, TimeUnit.SECONDS) // streams stay open; deadlines are ours
                 .writeTimeout(10, TimeUnit.SECONDS)
                 .build()
-        return GrpcClient.Builder()
+        GrpcClient.Builder()
             .client(http)
             .baseUrl("http://127.0.0.1:$port")
             .build()
             .create(CoreClient::class)
+        }
     }
 
     @Synchronized
@@ -513,7 +562,8 @@ object Core {
             "Proxy port is reserved"
         }
         require(p.mtu in 576..9000) { "MTU out of range" }
-        require(p.dns.isNotBlank()) { "DNS required" }
+        DnsSettings.address(p.dns)
+        DnsSettings.directAddress(p)
         require(p.probeTimeout in 1..60) { "probe timeout out of range" }
     }
 
@@ -536,7 +586,8 @@ object Core {
         val errors = mutableMapOf<String, String>()
         val startedAtSec = System.currentTimeMillis() / 1000 - 2
         val reply =
-            client.UrlTest().executeBlocking(UrlTestRequest(tag = "select", tags = tags))
+            Core.client(BG_PORT, callTimeoutMs = 5_000).UrlTest()
+                .executeBlocking(UrlTestRequest(tag = "select", tags = tags))
         check(reply.code == ResponseCode.OK) {
             reply.message.ifBlank { "url test rejected" }
         }
@@ -901,6 +952,7 @@ object Core {
                 .put("enable-fake-dns", false)
                 .put("route-rule", JSONObject().put("rules", rules))
             try {
+                NetMonitor.start(c)
                 setupWithPlatform(options(c, 4, BG_PORT), TestPlatform(c.applicationContext))
                 val grpc = client(BG_PORT, callTimeoutMs = 5_000)
                 val reply = grpc.ChangeHiddifySettings().executeBlocking(
@@ -944,6 +996,25 @@ object Core {
             }.apply { isDaemon = true }.start()
         }
 
+    /** Check the effective native-built DNS structure, without exposing profile contents.
+     * This is a structural diagnostic, not a network leak test.
+     */
+    fun inspectDns(c: Context, p: Policy) {
+        val work = c.getExternalFilesDir(null) ?: File(c.filesDir, "working")
+        val built = runCatching {
+            val file = File(work, "data/current-config.json")
+            check(file.length() in 1..(8L shl 20))
+            JSONObject(file.readText())
+        }.getOrNull()
+        if (built == null) {
+            TunnelLogs.event("info", "Effective Core DNS configuration was not available for inspection.")
+            return
+        }
+        val issues = DnsSettings.inspect(built, p)
+        if (issues.isEmpty()) TunnelLogs.event("info", "Effective Core DNS structure verified.")
+        else issues.forEach { TunnelLogs.event("warn", it) }
+    }
+
     /** Only report a local measurement if the native-built rule really targets its ID. */
     private fun verifiedProbeRoutes(c: Context, sources: Map<String, String>, port: Int): Boolean =
         runCatching {
@@ -974,7 +1045,14 @@ object Core {
         }.getOrDefault(false)
 
     fun prewarmTestCore(c: Context, nodes: List<Node>, p: Policy) {
-        if (bgReady || p.testType != "url") return
+        if (bgReady || Tunnel.live.value.phase != Phase.OFF || p.testType != "url") return
+        val memory = ActivityManager.MemoryInfo()
+        val manager = c.getSystemService(ActivityManager::class.java)
+        manager?.getMemoryInfo(memory)
+        // Do not eagerly boot a native probe core just by visiting Servers
+        // on a low-RAM device or for a very large subscription.
+        if (manager?.isLowRamDevice == true ||
+            memory.totalMem in 1 until (4L shl 30) || nodes.size > 200) return
         val bulk = bulkNodes(nodes)
         if (bulk.size <= 1) return
         val key = warmKeyOf(bulk, p)
@@ -983,7 +1061,7 @@ object Core {
             return
         }
         synchronized(testLock) {
-            if (bgReady || bulkRunning || warmKey == key) return
+            if (bgReady || Tunnel.live.value.phase != Phase.OFF || bulkRunning || warmKey == key) return
             runCatching { startWarmCoreLocked(c, bulk, p, key) }
         }
     }
@@ -995,12 +1073,9 @@ object Core {
         testCancelled = true
         activeParallel?.cancel()
         AetherRuntime.cancelProbe()
-        // The warm core may be reused on the next tap. The cancellation
-        // token closes active probes without stopping the core or the VPN.
-        if (testRunning && warmKey == null && !bgReady) {
-            runCatching { coreStop() }
-            runCatching { coreClose(4) }
-        }
+        // Do not call native stop/close on the UI thread, nor outside the
+        // background-core owner. The test's finally block closes its core;
+        // the connection takes ownership only after that block has finished.
     }
 
     /**
@@ -1205,6 +1280,8 @@ object Core {
         chainPort: Int? = null,
     ): Map<String, String> {
         if (nodes.isEmpty()) return emptyMap()
+        if (Tunnel.live.value.phase in listOf(Phase.STARTING, Phase.STOPPING))
+            return nodes.associate { it.id to reasonJson("Connection changing") }
         // VPN endpoints are not urltest outbounds; never test them.
         val testable = nodes.filterNot { VpnProfiles.hasNoDelayTest(it) }
         if (testable.isEmpty()) return emptyMap()
@@ -1236,6 +1313,8 @@ object Core {
             }
         }
         synchronized(testLock) {
+            if (Tunnel.live.value.phase in listOf(Phase.STARTING, Phase.STOPPING))
+                return nodes.associate { it.id to reasonJson("Connection changing") }
             if (bgReady) return realDelays(c, nodes, p, onResult, chainPort)
             testCancelled = false
             stopWarmCoreLocked()
@@ -1296,7 +1375,7 @@ object Core {
             try {
                 runCatching {
                     ensureFront(c)
-                    client(FRONT_PORT)
+                    client(FRONT_PORT, callTimeoutMs = 10_000)
                         .ChangeHiddifySettings()
                         .executeBlocking(
                             ChangeHiddifySettingsRequest(
@@ -1304,9 +1383,10 @@ object Core {
                             )
                         )
                 }
+                NetMonitor.start(c)
                 setupWithPlatform(options(c, 4, BG_PORT), TestPlatform(c.applicationContext))
                 val reply =
-                    client(BG_PORT)
+                    client(BG_PORT, callTimeoutMs = 10_000)
                         .ChangeHiddifySettings()
                         .executeBlocking(
                             ChangeHiddifySettingsRequest(
@@ -1537,6 +1617,8 @@ object Core {
             onResult?.invoke(id, json)
         }
         synchronized(testLock) {
+            if (Tunnel.live.value.phase in listOf(Phase.STARTING, Phase.STOPPING))
+                return nodes.associate { it.id to reasonJson("Connection changing") }
             if (cancelled()) return nodes.associate { it.id to reasonJson("Stopped") }
             testCancelled = false
             bulkRunning = true
@@ -1657,8 +1739,10 @@ object Core {
             results[node.id] = json
             onResult?.invoke(node.id, json)
         }
-        AetherRuntime.resetProbeCancel()
         synchronized(testLock) {
+            if (Tunnel.live.value.phase in listOf(Phase.STARTING, Phase.STOPPING))
+                return nodes.associate { it.id to reasonJson("Connection changing") }
+            AetherRuntime.resetProbeCancel()
             for (node in nodes) {
                 if (testCancelled) {
                     record(node, reasonJson("Stopped"))
@@ -1710,6 +1794,8 @@ object Core {
     ): Map<String, String> {
         if (nodes.isEmpty()) return emptyMap()
         synchronized(testLock) {
+            if (Tunnel.live.value.phase in listOf(Phase.STARTING, Phase.STOPPING))
+                return nodes.associate { it.id to reasonJson("Connection changing") }
             testCancelled = false
             val pool = Executors.newFixedThreadPool(
                 minOf(nodes.size, p.delayConcurrency.coerceIn(1, 32))
@@ -1825,6 +1911,8 @@ object Core {
     ): Map<String, String> {
         if (nodes.isEmpty()) return emptyMap()
         synchronized(testLock) {
+            if (Tunnel.live.value.phase in listOf(Phase.STARTING, Phase.STOPPING))
+                return nodes.associate { it.id to reasonJson("Connection changing") }
             testCancelled = false
             val results = mutableMapOf<String, String>()
             fun record(node: Node, json: String) {
@@ -1840,7 +1928,7 @@ object Core {
             fun selectIn(group: String, nodeId: String): Boolean =
                 runCatching {
                     val reply =
-                        client(BG_PORT)
+                        client(BG_PORT, callTimeoutMs = 5_000)
                             .SelectOutbound()
                             .executeBlocking(
                                 SelectOutboundRequest(
@@ -1910,9 +1998,9 @@ object Core {
                     val reason = e.message ?: "Failed"
                     for (node in nodes) if (node.id !in results) record(node, reasonJson(reason))
                 } finally {
-                    if (selectedId.isNotBlank())
+                    if (!testCancelled && selectedId.isNotBlank())
                         runCatching {
-                            client(BG_PORT)
+                            client(BG_PORT, callTimeoutMs = 5_000)
                                 .SelectOutbound()
                                 .executeBlocking(
                                     SelectOutboundRequest(
@@ -1991,7 +2079,7 @@ object Core {
             try {
                 runCatching {
                     ensureFront(c)
-                    client(FRONT_PORT)
+                    client(FRONT_PORT, callTimeoutMs = 10_000)
                         .ChangeHiddifySettings()
                         .executeBlocking(
                             ChangeHiddifySettingsRequest(
@@ -1999,9 +2087,10 @@ object Core {
                             )
                         )
                 }
+                NetMonitor.start(c)
                 setupWithPlatform(options(c, 4, BG_PORT), TestPlatform(c.applicationContext))
                 val reply =
-                    client(BG_PORT)
+                    client(BG_PORT, callTimeoutMs = 10_000)
                         .ChangeHiddifySettings()
                         .executeBlocking(
                             ChangeHiddifySettingsRequest(
@@ -2035,18 +2124,18 @@ object Core {
     fun settingsJson(p: Policy, tun: Boolean = true, mixed: Boolean = false): String =
         JSONObject()
             .put("enable-tun", tun && p.serviceMode != "proxy")
-            .put("log-level", p.logLevel)
-            .put("remote-dns-address", p.dns)
+            .put("log-level", if (p.logLevel in setOf("off", "panic")) "fatal" else p.logLevel)
+            .put("remote-dns-address", DnsSettings.address(p.dns))
             .put("remote-dns-domain-strategy", "")
             .put(
                 "direct-dns-address",
-                (if (p.dnsDirect) p.dns else p.bootstrap).let {
-                    if ("://" in it) it else "udp://$it"
-                },
+                DnsSettings.directAddress(p),
             )
             .put("direct-dns-domain-strategy", "")
-            .put("enable-fake-dns", p.fakeDns)
-            .put("independent-dns-cache", !p.noCache)
+            .put("enable-fake-dns", tun && p.serviceMode != "proxy" && p.fakeDns)
+            // Hiddify's independent cache separates direct and proxied
+            // DNS results; it is not a "disable all cache" setting.
+            .put("independent-dns-cache", p.fakeDns || p.dnsDirect || !p.noCache)
             .put("enable-mixed-port", tun || mixed)
             .put(
                 "mixed-port",
@@ -2066,7 +2155,9 @@ object Core {
              */
             .put("local-proxy-in-vpn", tun)
             .put("enable-ntp", true)
-            .put("find-process", true)
+            .put("find-process", tun && p.customRules.any {
+                it.enabled && (it.packageNames.isNotBlank() || it.processNames.isNotBlank())
+            })
             .put("ipv6-mode", p.strategy)
             .put("mtu", p.mtu)
             .put("strict-route", true)
@@ -2099,9 +2190,9 @@ object Core {
                         val sets = JSONArray()
                         val geo =
                             "https://raw.githubusercontent.com/hiddify/hiddify-geo/rule-set"
-                        if (p.regionRoutingMode == "automatic" || p.geoSite)
+                        if (p.regionRoutingMode == "auto" || p.geoSite)
                             sets.put("$geo/country/geosite-{region}.srs")
-                        if (p.regionRoutingMode == "automatic" || p.geoIp)
+                        if (p.regionRoutingMode == "auto" || p.geoIp)
                             sets.put("$geo/country/geoip-{region}.srs")
                         rules.put(
                             JSONObject()
@@ -2260,7 +2351,6 @@ object Core {
         return config.toString()
     }
 
-    @Synchronized
     fun startTunnel(
         c: Context,
         platform: PlatformInterface,
@@ -2268,76 +2358,59 @@ object Core {
         node: Node,
         all: List<Node> = listOf(node),
         aetherPort: Int? = null,
+        shouldStart: () -> Boolean = { true },
     ) {
-        // hiddify-app sets the background core up on every connect.
-        System.setProperty("GODEBUG", "efence=1,stacktraceback=2")
-        System.setProperty("GOGC", "off")
-        activePlatform = platform
-        /*
-         * The tunnel takes the background core over: a warm
-         * test core for the Servers group stops first, so the
-         * setup below never fights it for the same port.
-         */
-        delayGeneration.incrementAndGet()
-        testCancelled = true
-        activeParallel?.cancel()
-        synchronized(testCoreLifecycle) {
-            stopWarmCoreLocked()
-            bgReady = true
-            setupWithPlatform(options(c, 4, BG_PORT), platform)
-        }
-        runCatching {
-            redirectStderr(File(c.getExternalFilesDir(null) ?: c.filesDir, "stderr.log").path)
-        }
-        setCoreStoppedListener(
-            object : CoreStoppedListener {
-                override fun onCoreStopped(messageType: Int, message: String) {
-                    onCoreStopped?.invoke(message)
-                }
+        // A test core and the real tunnel share BG_PORT and the native
+        // singleton. Cancellation happens *before* waiting for the old
+        // test; its cleanup cannot close the next session's core.
+        stopDelayTest()
+        synchronized(testLock) {
+            check(shouldStart()) { "Connection cancelled" }
+            synchronized(testCoreLifecycle) {
+                stopWarmCoreLocked()
+                NetMonitor.start(c)
+                activePlatform = platform
+                bgReady = true
+                tunnelGeneration.incrementAndGet()
+                setupWithPlatform(options(c, 4, BG_PORT), platform)
             }
-        )
-        bgReady = true
-        val reply =
-            client(BG_PORT)
+            // The core's normal GC/memory limiter must remain enabled.
+            // GOGC=off/efence are debug settings, not mobile optimizations.
+            runCatching {
+                redirectStderr(File(c.filesDir, "stderr.log").path)
+            }
+            val stopped = onCoreStopped
+            setCoreStoppedListener(
+                object : CoreStoppedListener {
+                    override fun onCoreStopped(messageType: Int, message: String) {
+                        stopped?.invoke(message)
+                    }
+                }
+            )
+            val reply = client(BG_PORT, callTimeoutMs = 10_000)
                 .ChangeHiddifySettings()
                 .executeBlocking(
                     ChangeHiddifySettingsRequest(hiddify_settings_json = settingsJson(p))
                 )
-        check(reply.message.isBlank()) { reply.message }
-        coreStart(
-            "",
-            withTorBinary(
-                c,
-                withTailscaleState(
-                    c,
-                    configContent(node, all, aetherPort),
-                ),
-            ),
-        )
-        /*
-         * Belt and braces: explicitly select the chosen node once the
-         * core accepts it, so traffic can never exit through the
-         * balancer's fastest node instead of the user's server.
-         */
-        Thread {
-            repeat(40) {
-                val ok =
-                    runCatching {
-                        val reply =
-                            client(BG_PORT)
-                                .SelectOutbound()
-                                .executeBlocking(
-                                    SelectOutboundRequest(
-                                        group_tag = "select",
-                                        outbound_tag = node.id,
-                                    )
-                                )
-                        reply.code == ResponseCode.OK
-                    }.getOrDefault(false)
-                if (ok) return@Thread
-                Thread.sleep(250)
-            }
-        }.start()
+            check(reply.message.isBlank()) { reply.message }
+            check(shouldStart()) { "Connection cancelled" }
+            startLogStream(p.logLevel)
+            coreStart("", withTorBinary(c, withTailscaleState(c, configContent(node, all, aetherPort))))
+            // The chosen node is first in configContent (default-proxy=first).
+            // The service reasserts the selector once the local port is ready.
+        }
+    }
+
+    /** Reassert the chosen managed server after local readiness, on the service
+     * worker. Never leave a selector retry thread running in the next session. */
+    fun selectConnected(node: Node) {
+        if (JSONObject(node.outbound).has("_config")) return
+        val selected = runCatching {
+            client(BG_PORT, callTimeoutMs = 3_000).SelectOutbound()
+                .executeBlocking(SelectOutboundRequest(group_tag = "select", outbound_tag = node.id))
+                .code == ResponseCode.OK
+        }.getOrDefault(false)
+        if (!selected) TunnelLogs.event("warn", "Could not reassert selector; using the Core's first-proxy default.")
     }
 
     /**
@@ -2470,25 +2543,26 @@ object Core {
         return if (changed) root.toString() else config
     }
 
-    @Synchronized
     fun stopTunnel() {
-        activePlatform = null
-        runCatching { clearCoreStoppedListener() }
-        synchronized(testCoreLifecycle) {
-            delayGeneration.incrementAndGet()
-            testCancelled = true
-            activeParallel?.cancel()
-            if (bgReady) {
-                runCatching { coreStop() }
-                runCatching { coreClose(4) }
-                bgReady = false
-            } else if (warmKey != null) {
-                stopWarmCoreLocked()
-            } else {
-                runCatching { coreStop() }
+        stopDelayTest()
+        synchronized(testLock) {
+            synchronized(testCoreLifecycle) {
+                tunnelGeneration.incrementAndGet()
+                logJob?.cancel()
+                logJob = null
+                runCatching { clearCoreStoppedListener() }
+                if (bgReady) {
+                    runCatching { coreStop() }
+                    runCatching { coreClose(4) }
+                    bgReady = false
+                } else if (warmKey != null) {
+                    stopWarmCoreLocked()
+                }
+                activePlatform = null
             }
         }
     }
+
 }
 
 

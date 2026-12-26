@@ -537,11 +537,11 @@ fun Settings(ui: ScreenState, vm: VeloceModel) {
                 fontSize = 12.sp,
                 lineHeight = 17.sp,
             )
-            Input(d.bootstrap, { d = d.copy(bootstrap = it.trim()) }, "Bootstrap DNS IP")
+            Input(d.bootstrap, { d = d.copy(bootstrap = it.trim()) }, "Bootstrap / direct DNS address")
             Text(
                 tr(
                     LocalLang.current,
-                    "Infrastructure names such as your server hostname can use direct UDP queries to this IP.",
+                    "Used for infrastructure lookups and direct routes. Use an IP, DNS URL or local for the device resolver.",
                 ),
                 color = Mist,
                 fontSize = 12.sp,
@@ -549,15 +549,15 @@ fun Settings(ui: ScreenState, vm: VeloceModel) {
             )
             Toggle(
                 "Enable FakeDNS",
-                "Map A and AAAA queries to virtual addresses inside the tunnel",
+                "Map proxied A and AAAA queries to virtual addresses inside the VPN; direct routes use real DNS.",
                 d.fakeDns,
             ) {
                 d = d.copy(fakeDns = it)
             }
-            Toggle("Direct DNS", "Send resolver traffic outside the VPN", d.dnsDirect) {
+            Toggle("Direct DNS", "Use the selected resolver for direct routes and server lookups. Proxied queries remain inside the tunnel.", d.dnsDirect) {
                 d = d.copy(dnsDirect = it)
             }
-            Toggle("Disable DNS cache", "Resolve each request again", d.noCache) {
+            Toggle("Shared DNS cache", "Share caches when FakeDNS and Direct DNS are off; otherwise keep resolver caches separate.", d.noCache) {
                 d = d.copy(noCache = it)
             }
             Toggle(

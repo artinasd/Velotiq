@@ -21,6 +21,8 @@ import android.net.TrafficStats
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.os.Handler
+import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
 import android.content.pm.PackageManager
@@ -89,43 +91,39 @@ object Tunnel {
     val live = MutableStateFlow(Session())
     const val STOP = "com.pira.veloce.DISCONNECT"
 
+    const val CONNECT = "com.pira.veloce.CONNECT"
+    const val RECONNECT = "com.pira.veloce.RECONNECT"
+
+    @Synchronized
     fun launch(c: Context) {
         if (live.value.phase != Phase.OFF) return
         ExitLocations.clearLookup()
         live.value = Session(Phase.STARTING)
-        val i = Intent(c, TunnelService::class.java).setAction("com.pira.veloce.CONNECT")
+        val i = Intent(c, TunnelService::class.java).setAction(CONNECT)
         runCatching {
-                if (Build.VERSION.SDK_INT >= 26) c.startForegroundService(i) else c.startService(i)
-            }
-            .onFailure {
-                live.value = Session(problem = "Android could not start the VPN service.")
-            }
+            if (Build.VERSION.SDK_INT >= 26) c.startForegroundService(i) else c.startService(i)
+        }.onFailure {
+            TunnelLogs.event("error", "Android could not start the VPN service.")
+            live.value = Session(problem = "Android could not start the VPN service.")
+        }
     }
 
+    @Synchronized
     fun stop(c: Context) {
         if (live.value.phase == Phase.OFF) return
         ExitLocations.clearLookup()
-        c.startService(Intent(c, TunnelService::class.java).setAction(STOP))
+        runCatching { c.startService(Intent(c, TunnelService::class.java).setAction(STOP)) }
+            .onFailure { TunnelLogs.event("error", "Android rejected the disconnect request.") }
     }
 
-    // Switch servers without user disconnect: stop, wait for OFF, reconnect.
+    // Reconnect on the existing foreground service, without racing stopSelf/onDestroy.
+    @Synchronized
     fun reconnect(c: Context) {
-        if (live.value.phase == Phase.OFF) {
-            launch(c)
-            return
-        }
-        stop(c)
-        Thread {
-                repeat(100) {
-                    if (live.value.phase == Phase.OFF) {
-                        launch(c)
-                        return@Thread
-                    }
-                    Thread.sleep(100)
-                }
-            }
-            .start()
+        if (live.value.phase !in listOf(Phase.ON, Phase.STARTING)) return
+        runCatching { c.startService(Intent(c, TunnelService::class.java).setAction(RECONNECT)) }
+            .onFailure { TunnelLogs.event("error", "Android rejected the reconnect request.") }
     }
+
 }
 
 /** Foreground service owning the connection (file header). */
@@ -134,12 +132,21 @@ class TunnelService : VpnService(), CorePlatform {
     private val worker =
         ScheduledThreadPoolExecutor(1).apply {
             setExecuteExistingDelayedTasksAfterShutdownPolicy(false)
+            removeOnCancelPolicy = true
         }
-    private var descriptor: ParcelFileDescriptor? = null
+    @Volatile private var descriptor: ParcelFileDescriptor? = null
     private var policy = Policy()
     @Volatile private var running = false
     @Volatile private var ending = false
     @Volatile private var cancelled = false
+    @Volatile private var connecting = false
+    @Volatile private var destroyed = false
+    @Volatile private var restartRequested = false
+    @Volatile private var foreground = false
+    @Volatile private var startId = 0
+    private val main = Handler(Looper.getMainLooper())
+    @Volatile private var attempt = 0L
+    private var protectionWarning = false
 
     private fun notifyState(message: String) {
         val mgr = getSystemService(NotificationManager::class.java)!!
@@ -164,9 +171,9 @@ class TunnelService : VpnService(), CorePlatform {
                 )
                 Notification.Builder(this, id)
             } else @Suppress("DEPRECATION") Notification.Builder(this)
-        startForeground(
-            23,
-            builder
+        if (Build.VERSION.SDK_INT >= 31)
+            builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+        val notification = builder
                 .setSmallIcon(R.drawable.status)
                 .setContentTitle(tr(policy.language, "Veloce"))
                 .setContentText(trMessage(policy.language, message))
@@ -182,49 +189,83 @@ class TunnelService : VpnService(), CorePlatform {
                         .build()
                 )
                 .setVisibility(Notification.VISIBILITY_PRIVATE)
-                .build(),
-        )
+                .build()
+        if (!foreground) {
+            startForeground(23, notification)
+            foreground = true
+        } else mgr.notify(23, notification)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == Tunnel.STOP || intent == null) {
-            /*
-             * Cancelling a connection still in flight (for example
-             * Aether's gateway scan) is not an error: flag it and kill
-             * the Aether child at once so the connect task unwinds
-             * instead of waiting out the scan. The cleanup below is
-             * queued behind that task on the single worker thread.
-             */
-            if (Tunnel.live.value.phase == Phase.STARTING) {
-                cancelled = true
-                AetherRuntime.cancelConnect()
+        this.startId = startId
+        when (intent?.action) {
+            Tunnel.STOP, null -> {
+                restartRequested = false
+                cancelStartup()
+                finishSession()
             }
-            finishSession()
-            return START_NOT_STICKY
+            Tunnel.RECONNECT -> {
+                if (!ending && (connecting || running)) {
+                    restartRequested = true
+                    cancelStartup()
+                    finishSession()
+                }
+            }
+            Tunnel.CONNECT -> {
+                if (ending && !destroyed) restartRequested = true
+                else if (!running && !connecting) beginConnection()
+            }
         }
-        if (ending || running) return START_NOT_STICKY
+        // Never silently restart after revocation, force-stop or process death.
+        return START_NOT_STICKY
+    }
+
+    private fun cancelStartup() {
+        if (connecting) {
+            cancelled = true
+            AetherRuntime.cancelConnect()
+        }
+    }
+
+    @Synchronized
+    private fun beginConnection() {
+        if (destroyed || ending || connecting || running) return
+        val token = ++attempt
+        connecting = true
+        cancelled = false
+        protectionWarning = false
         ExitLocations.clearLookup()
         AetherRuntime.resetConnectCancel()
-        runCatching { policy = Vault.read(this).policy }
-        notifyState(
-            if (policy.serviceMode == "proxy") "Starting local proxy…"
-            else "Starting tunnel…"
-        )
         Tunnel.live.value = Session(Phase.STARTING)
+        // Android requires the foreground promotion promptly, before any
+        // Keystore, profile parsing, native loading or connectivity waits.
+        try {
+            notifyState("Starting tunnel…")
+        } catch (e: Exception) {
+            TunnelLogs.event("error", "Foreground start failed: " + e.javaClass.simpleName)
+            finishSession("Android could not start the VPN service.")
+            return
+        }
         worker.execute {
-            if (running || ending) return@execute
+            if (ending) return@execute
             try {
                 val profile = Vault.read(this)
                 val selected = checkNotNull(profile.current)
                 policy = profile.policy
+                TunnelLogs.begin(policy.logLevel)
+                TunnelLogs.event("info", "Starting connection")
                 val proxyMode = policy.serviceMode == "proxy"
+                notifyState(if (proxyMode) "Starting local proxy…" else "Starting tunnel…")
                 if (!proxyMode) check(prepare(this) == null)
                 if (proxyMode) checkProxyPortFree(policy.proxyPort)
                 if (policy.shareLan) checkNotNull(lanAddress(this))
                 NetMonitor.start(this)
                 if (ending) return@execute
                 Core.onCoreStopped = { message ->
-                    if (running) finishSession("Core stopped: $message")
+                    if (token == attempt && !ending) {
+                        TunnelLogs.event("error", "Core stopped: $message")
+                        finishSession("Core stopped. See the connection logs.")
+                    }
                 }
                 /**
                  * Aether runs as a child process before sing-box starts:
@@ -293,7 +334,31 @@ class TunnelService : VpnService(), CorePlatform {
                         else AetherRuntime.startTunnel(this, effective, partner)
                     if (ending) return@execute
                 }
-                Core.startTunnel(this, this, policy, effective, profile.nodes, aetherPort)
+                Core.startTunnel(this, this, policy, effective, profile.nodes, aetherPort) {
+                    !ending && !destroyed
+                }
+                // Do not publish ON simply because native Start returned:
+                // wait for both the OS descriptor and the local core port.
+                val deadline = SystemClock.elapsedRealtime() + 30_000L
+                val port = if (proxyMode) policy.proxyPort else 12334
+                var ready = false
+                while (!ending && SystemClock.elapsedRealtime() < deadline) {
+                    if ((proxyMode || descriptor != null) && runCatching {
+                        java.net.Socket().use { socket ->
+                            socket.connect(java.net.InetSocketAddress("127.0.0.1", port), 150)
+                        }
+                        true
+                    }.getOrDefault(false)) {
+                        ready = true
+                        break
+                    }
+                    Thread.sleep(100)
+                }
+                if (ending) return@execute
+                check(ready) { "Core did not establish its local tunnel in time" }
+                Core.selectConnected(effective)
+                if (ending) return@execute
+                Core.inspectDns(this, policy)
                 running = true
                 if (policy.shareLan) {
                     /*
@@ -325,7 +390,12 @@ class TunnelService : VpnService(), CorePlatform {
                         TrafficStats.getUidTxBytes(uid),
                         selected.id,
                     )
-                Tunnel.live.value = connected
+                synchronized(this) {
+                    if (ending || destroyed || token != attempt) return@execute
+                    connecting = false
+                    Tunnel.live.value = connected
+                }
+                TunnelLogs.event("info", "Tunnel ready")
                 /*
                  * Once per connection, from the service (not the
                  * Home screen): first try 2s after connecting,
@@ -343,6 +413,7 @@ class TunnelService : VpnService(), CorePlatform {
                 // User cancelled while connecting: no error message.
                 if (!ending) finishSession()
             } catch (e: Throwable) {
+                if (!cancelled) TunnelLogs.event("error", "Startup failed: " + (e.message ?: e.javaClass.simpleName))
                 if (cancelled) {
                     if (!ending) finishSession()
                 } else
@@ -359,7 +430,6 @@ class TunnelService : VpnService(), CorePlatform {
                     )
             }
         }
-        return START_NOT_STICKY
     }
 
     @Synchronized
@@ -368,28 +438,49 @@ class TunnelService : VpnService(), CorePlatform {
         ending = true
         ExitLocations.clearLookup()
         Tunnel.live.value = Session(Phase.STOPPING)
+        // All native teardown is performed on the same executor as startup.
         worker.execute {
-            runCatching { LanShare.stop() }
-            runCatching { Core.stopTunnel() }
-            /*
-             * Kill Aether on disconnect and server switch alike; a
-             * cancelled connect reports no problem.
-             */
-            AetherRuntime.onTunnelStopped = null
-            runCatching { AetherRuntime.stopTunnel() }
-            running = false
-            runCatching { descriptor?.close() }
-            descriptor = null
-            @Suppress("DEPRECATION") stopForeground(true)
-            stopSelf()
-            Tunnel.live.value = Session(problem = if (cancelled) null else problem)
-            worker.shutdown()
+            try {
+                runCatching { LanShare.stop() }
+                Core.onCoreStopped = null
+                runCatching { Core.stopTunnel() }
+                AetherRuntime.onTunnelStopped = null
+                runCatching { AetherRuntime.stopTunnel() }
+                runCatching { descriptor?.close() }
+                descriptor = null
+                NetMonitor.stop(this)
+                TunnelLogs.event(if (problem != null && !cancelled) "error" else "info",
+                    if (cancelled) "Connection cancelled" else problem ?: "Disconnected")
+            } finally {
+                running = false
+                connecting = false
+                main.post {
+                    synchronized(this) {
+                        ending = false
+                        if (restartRequested && !destroyed) {
+                            restartRequested = false
+                            beginConnection()
+                        } else {
+                            @Suppress("DEPRECATION")
+                            stopForeground(true)
+                            foreground = false
+                            Tunnel.live.value = Session(problem = if (cancelled) null else problem)
+                            // onDestroy shuts the worker down; a pending new CONNECT
+                            // can still be handled on this service before destruction.
+                            if (!destroyed) stopSelfResult(startId)
+                        }
+                    }
+                }
+            }
         }
     }
 
     override fun onRevoke() {
-        if (policy.serviceMode != "proxy")
+        restartRequested = false
+        if (policy.serviceMode != "proxy") {
+            if (connecting) AetherRuntime.cancelConnect()
             finishSession("Android revoked VPN access.")
+        }
     }
 
     /**
@@ -414,22 +505,35 @@ class TunnelService : VpnService(), CorePlatform {
     }
 
     override fun onDestroy() {
-        finishSession()
+        destroyed = true
+        restartRequested = false
+        if (connecting || running || ending) {
+            cancelStartup()
+            finishSession("Android ended the VPN service.")
+        }
+        worker.shutdown()
         super.onDestroy()
     }
 
     override fun autoDetectInterfaceControl(fd: Int) {
-        protect(fd)
+        if (policy.serviceMode != "proxy" && !protect(fd) && !protectionWarning) {
+            protectionWarning = true
+            TunnelLogs.event("warn", "Android refused socket protection; app UID is excluded from the VPN.")
+        }
     }
 
     override fun sendNotification(notification: CoreNotification) {}
 
     override fun cancelNotification(identifier: String, typeID: Int) {}
 
-    private fun includeApp(builder: Builder, name: String) {
-        if (name == packageName) return
-        runCatching { builder.addAllowedApplication(name) }
-            .onFailure { if (it !is PackageManager.NameNotFoundException) throw it }
+    private fun includeApp(builder: Builder, name: String): Boolean {
+        if (name == packageName) return false
+        return try {
+            builder.addAllowedApplication(name)
+            true
+        } catch (_: PackageManager.NameNotFoundException) {
+            false
+        }
     }
 
     private fun excludeApp(builder: Builder, name: String) {
@@ -453,12 +557,12 @@ class TunnelService : VpnService(), CorePlatform {
                     options.inet4RouteAddress.forEach {
                         builder.addRoute(IpPrefix(java.net.InetAddress.getByName(it.address), it.prefix))
                     }
-                else builder.addRoute("0.0.0.0", 0)
+                else if (options.inet4Address.isNotEmpty()) builder.addRoute("0.0.0.0", 0)
                 if (options.inet6RouteAddress.isNotEmpty())
                     options.inet6RouteAddress.forEach {
                         builder.addRoute(IpPrefix(java.net.InetAddress.getByName(it.address), it.prefix))
                     }
-                else builder.addRoute("::", 0)
+                else if (options.inet6Address.isNotEmpty()) builder.addRoute("::", 0)
                 options.inet4RouteExcludeAddress.forEach {
                     builder.excludeRoute(IpPrefix(java.net.InetAddress.getByName(it.address), it.prefix))
                 }
@@ -466,8 +570,10 @@ class TunnelService : VpnService(), CorePlatform {
                     builder.excludeRoute(IpPrefix(java.net.InetAddress.getByName(it.address), it.prefix))
                 }
             } else {
-                options.inet4RouteRange.forEach { builder.addRoute(it.address, it.prefix) }
-                options.inet6RouteRange.forEach { builder.addRoute(it.address, it.prefix) }
+                if (options.inet4Address.isNotEmpty())
+                    options.inet4RouteRange.forEach { builder.addRoute(it.address, it.prefix) }
+                if (options.inet6Address.isNotEmpty())
+                    options.inet6RouteRange.forEach { builder.addRoute(it.address, it.prefix) }
             }
             /**
              * Anti-loop: our own app (and therefore the Aether child
@@ -478,17 +584,20 @@ class TunnelService : VpnService(), CorePlatform {
             val selected = policy.packages - packageName
             when (policy.mode) {
                 "only" -> {
-                    check(selected.isNotEmpty())
-                    selected.forEach { includeApp(builder, it) }
+                    check(selected.count { includeApp(builder, it) } > 0) {
+                        "No selected apps are installed."
+                    }
                 }
                 "except" -> {
                     excludeApp(builder, packageName)
                     selected.forEach { excludeApp(builder, it) }
                 }
                 else -> {
-                    if (options.includePackage.isNotEmpty())
-                        options.includePackage.forEach { includeApp(builder, it) }
-                    else {
+                    if (options.includePackage.isNotEmpty()) {
+                        check(options.includePackage.count { includeApp(builder, it) } > 0) {
+                            "No selected apps are installed."
+                        }
+                    } else {
                         options.excludePackage.forEach { excludeApp(builder, it) }
                         excludeApp(builder, packageName)
                     }

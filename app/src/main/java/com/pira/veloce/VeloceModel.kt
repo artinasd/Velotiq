@@ -232,7 +232,9 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
                         message = note,
                         ping =
                             if (p.policy != old.profile.policy) emptyMap()
-                            else it.ping.filterKeys { id -> p.nodes.any { node -> node.id == id } },
+                            else p.nodes.mapTo(HashSet()) { node -> node.id }.let { ids ->
+                                it.ping.filterKeys { id -> id in ids }
+                            },
                     )
                 }
                 after?.invoke()
@@ -930,7 +932,8 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun measure(nodes: List<Node>) {
-        if (state.value.busy || nodes.isEmpty()) return
+        if (state.value.busy || nodes.isEmpty() ||
+            Tunnel.live.value.phase in listOf(Phase.STARTING, Phase.STOPPING)) return
         val p = state.value.profile.policy
         /**
          * VPN endpoints and Tor have no ping/Test in

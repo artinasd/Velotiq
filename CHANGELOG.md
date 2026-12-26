@@ -16,6 +16,47 @@ Versions follow [Semantic Versioning](https://semver.org).
 
 ---
 
+## [1.0.60] - 2026-12-27
+
+### Fixed
+- **Connection hardening for Xiaomi/MIUI/HyperOS and other devices**:
+  the foreground service now promotes itself before reading encrypted
+  profiles, native startup/teardown and background delay-test cores
+  share one ownership lock, reconnects keep the service alive, delayed
+  callbacks from a cancelled attempt can no longer stop a fresh
+  connection, and ON is only published once the local proxy and (in
+  VPN mode) the Android TUN are ready. The network monitor follows
+  physical (non-VPN) networks only, IPv4-only TUNs no longer get a
+  fallback IPv6 default route, and a missing allow-listed package can
+  no longer turn an only-selected-apps policy into all apps.
+- **Lighter Home and startup**: the halo animation no longer
+  recomposes the screen every frame (geometry, paths and brush are
+  reused), background warm-up is skipped on low-RAM / under-4-GiB
+  devices and with more than 200 nodes, core RPC clients are reused,
+  and the debug Go GC/efence startup properties are gone. The default
+  MTU for new profiles is now 1500; saved MTUs are unchanged.
+
+### Added
+- **Connection logs**: double-tap or long-press the Home logo/name to
+  view the native core log stream (at most 400 messages in RAM,
+  nothing copied or shared automatically), with level filtering,
+  Clear and Copy. The log level setting now really drives collection;
+  Off disables it.
+- **Manual form**: common ordered ALPN presets plus custom ALPN,
+  transport headers as editable key/value rows (string or
+  array-valued headers preserved), and an explicit `allowInsecure`
+  toggle (off by default) for TLS verification.
+
+### Changed
+- DNS labels now match what the Hiddify (x-ray, sing-box) core
+  actually does: FakeDNS applies in real VPN mode only, Direct DNS
+  makes the chosen resolver the direct resolver (server hostnames and
+  direct routes), and the old "Disable DNS cache" switch is labeled
+  **Shared DNS cache**, which is what `independent-dns-cache` means.
+  Details and limits: [docs/Android-Connection-Hardening.md](docs/Android-Connection-Hardening.md).
+
+---
+
 ## [1.0.59] - 2026-12-26
 
 ### Fixed
