@@ -1127,7 +1127,7 @@ object Core {
                  * Psiphon dials through the chosen server: the core's
                  * own psiphon outbound with that server as detour.
                  */
-                "psiphon-after" -> {
+                "psiphon-after", "psiphon-after-tor" -> {
                     val partnerId = partner?.id ?: settings.partnerId
                     check(partnerId.isNotBlank()) { "Choose the other hop for this Psiphon chain" }
                     outbounds.put(Psiphon.outbound(settings, node.id, partnerId))
@@ -1138,7 +1138,7 @@ object Core {
                  * injected by the caller); this node is a selector
                  * over that partner so the chain keeps its own tag.
                  */
-                "server-after" -> {
+                "server-after", "tor-after-psiphon" -> {
                     check(aetherPort != null) { "Psiphon core is not running" }
                     val partnerId = partner?.id ?: settings.partnerId
                     check(partnerId.isNotBlank()) { "Choose the other hop for this Psiphon chain" }
@@ -1186,7 +1186,7 @@ object Core {
                  * partner dials through it (detour injected by the
                  * caller); this node is a selector over the partner.
                  */
-                "server-after" -> {
+                "server-after", "psiphon-after-tor", "aether-after-tor" -> {
                     val partnerId = partner?.id ?: settings.partnerId
                     check(partnerId.isNotBlank()) {
                         "Choose the other hop for this Tor chain"
@@ -1202,17 +1202,18 @@ object Core {
                     )
                 }
                 /*
-                 * Alone, Tor after server and Tor after Aether exit
-                 * through Tor; the partner (if any) is Tor's detour.
-                 * For Tor-after-Aether the partner Aether profile is
-                 * rewritten to its loopback SOCKS5 by the caller.
+                 * Alone, Tor after server/Psiphon and Tor after
+                 * Aether exit through Tor; the partner (if any) is
+                 * Tor's detour. For Tor-after-Aether the partner
+                 * Aether profile is rewritten to its loopback
+                 * SOCKS5 by the caller.
                  */
                 else -> {
                     val detour =
-                        if (settings.needsServer || settings.needsAether)
+                        if (settings.needsPartner)
                             partner?.id ?: settings.partnerId
                         else null
-                    if (settings.needsServer || settings.needsAether)
+                    if (settings.needsPartner)
                         check(!detour.isNullOrBlank()) {
                             "Choose the other hop for this Tor chain"
                         }
@@ -1362,14 +1363,18 @@ object Core {
             Psiphon.isPsiphon(node) -> {
                 val settings = Psiphon.settingsOf(node)
                 when (settings.mode) {
-                    "server-after" -> {
+                    // Psiphon child first, server/Tor exit detours
+                    // through its loopback SOCKS5.
+                    "server-after", "tor-after-psiphon" -> {
                         outbounds.put(socksOutbound(node.id + "-psiphon", aetherPort))
                         seenTags += node.id + "-psiphon"
                         hop(partner, partner.id, node.id + "-psiphon")
                         outbounds.put(selectorOutbound(node.id, partner.id))
                         seenTags += node.id
                     }
-                    "psiphon-after" -> {
+                    // Server/Tor first, Psiphon exit via the core
+                    // psiphon outbound detouring through it.
+                    "psiphon-after", "psiphon-after-tor" -> {
                         hop(partner, partner.id, null)
                         outbounds.put(
                             Psiphon.outbound(settings, node.id, partner.id)
@@ -1386,7 +1391,10 @@ object Core {
             Tor.isTor(node) -> {
                 val settings = Tor.settingsOf(node)
                 when {
-                    settings.mode == "server-after" &&
+                    // Aether exit after Tor: --upstream through the
+                    // loopback chain inbound detouring to Tor.
+                    (settings.mode == "server-after" ||
+                        settings.mode == "aether-after-tor") &&
                         Aether.isAether(partner) -> {
                         outbounds.put(
                             Tor.outbound(settings, node.id + "-tor", null)
@@ -1396,7 +1404,11 @@ object Core {
                         seenTags += node.id
                         upstreamInbound(node.id + "-tor")
                     }
-                    settings.mode == "server-after" -> {
+                    // Server/Psiphon exit after Tor: the partner
+                    // hop detours through Tor (a Psiphon partner is
+                    // the core psiphon outbound, no child process).
+                    settings.mode == "server-after" ||
+                        settings.mode == "psiphon-after-tor" -> {
                         outbounds.put(
                             Tor.outbound(settings, node.id + "-tor", null)
                         )
@@ -1406,7 +1418,9 @@ object Core {
                         seenTags += node.id
                     }
                     else -> {
-                        // tor-after / tor-aether: Tor is the exit.
+                        // tor-after / tor-after-psiphon / tor-aether:
+                        // Tor is the exit, partner is its detour (a
+                        // Psiphon partner is the child SOCKS5).
                         hop(partner, partner.id, null)
                         outbounds.put(
                             Tor.outbound(settings, node.id, partner.id)
@@ -1931,7 +1945,14 @@ object Core {
                     val childNode =
                         if (plan.child == ChainChild.PSIPHON) partner
                         else if (Aether.isAether(node)) node else partner
-                    val session = AetherRuntime.startProbe(c, childNode)
+                    val session =
+                        AetherRuntime.startProbe(
+                            c, childNode,
+                            psiphonSettings =
+                                if (plan.child == ChainChild.PSIPHON)
+                                    Chain.psiphonPartnerSettings(partner)
+                                else null,
+                        )
                     try {
                         urlDelays(
                             c, listOf(node, partner), p, selectedId, onResult,
@@ -2622,9 +2643,8 @@ object Core {
         val needsPartner =
             when {
                 Psiphon.isPsiphon(node) ->
-                    Psiphon.settingsOf(node).let { it.needsServer || it.needsAether }
-                Tor.isTor(node) ->
-                    Tor.settingsOf(node).let { it.needsServer || it.needsAether }
+                    Psiphon.settingsOf(node).needsPartner
+                Tor.isTor(node) -> Tor.settingsOf(node).needsPartner
                 else -> Chain.of(node).chained
             }
         if (needsPartner)
@@ -2632,9 +2652,12 @@ object Core {
                 "The other config for this chain was not found. Edit the profile and choose it again."
             }
         if (partner != null) {
-            check(Chain.isAlone(partner)) {
-                "The other config already has a chain. Choose a config that runs alone."
-            }
+            /*
+             * A partner carrying its own saved chain runs alone as
+             * this chain's single other hop (1.0.62); its saved
+             * chain is neither followed nor overwritten, so there
+             * is no alone check here any more.
+             */
             val problem =
                 when {
                     Aether.isAether(node) ->

@@ -350,6 +350,15 @@ class TunnelService : VpnService(), CorePlatform {
                                 }
                             AetherRuntime.startTunnel(
                                 this, psiphonNode, null, bindPort = bindPort,
+                                /*
+                                 * A Psiphon partner hop runs Psiphon
+                                 * alone for this chain, whatever chain
+                                 * its own profile carries; the selected
+                                 * Psiphon profile keeps its saved mode.
+                                 */
+                                psiphonSettings =
+                                    if (psiphonNode.id == effective.id) null
+                                    else Chain.psiphonPartnerSettings(psiphonNode),
                             )
                         }
                         ChainChild.PSIPHON_AETHER -> {

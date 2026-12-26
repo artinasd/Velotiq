@@ -1,5 +1,5 @@
 /**
- * Universal two-hop chaining (1.0.61).
+ * Universal two-hop chaining (1.0.61, completed in 1.0.62).
  *
  * Every saved config can carry one optional chain hop:
  *   alone  -> this config only (the default; absent = alone)
@@ -10,8 +10,8 @@
  * wrapper as `_chain`; Aether profiles store the same three fields
  * inside their Aether settings. Psiphon and Tor profiles keep their
  * own direction modes (alone / server-after / psiphon-after /
- * tor-after / the Aether modes), whose partner picker now also
- * accepts the other special profiles where the wiring supports it.
+ * tor-after / the explicit Psiphon<->Tor and Aether modes), whose
+ * partner picker accepts the other special profiles too.
  * The chain object never reaches the sing-box core JSON: Core
  * materialises the two hops as detours, a selector over the exit,
  * a child-process SOCKS5, or — when Aether is the exit after a
@@ -21,7 +21,13 @@
  * Rules enforced everywhere a chain is saved:
  *  - the partner is a different saved config, never a native full
  *    config, selector, urltest, direct, block or dns entry;
- *  - the partner itself is alone (no three-hop chains);
+ *  - chains are exactly two hops: a partner that carries its own
+ *    saved chain is still listed and selectable, but in this chain
+ *    it runs alone as the single other hop — its saved chain is
+ *    neither followed nor overwritten (1.0.62; before that such a
+ *    partner was silently hidden from every picker, so e.g. a
+ *    Psiphon profile set to Psiphon-after-server never appeared
+ *    in the Tor or v2ray/Aether chain pickers);
  *  - Aether cannot chain with another Aether profile (its Gool/MIM
  *    protocols already nest WARP hops);
  *  - when Aether is the exit after another hop, its protocol must
@@ -138,16 +144,27 @@ object Chain {
     /**
      * Every config the partner picker may offer for [selfId]:
      * all protocols and endpoints plus Aether/Psiphon/Tor profiles,
-     * except the config itself, native/selector/urltest/direct/
-     * block/dns entries and configs that already carry a chain.
+     * except the config itself and native/selector/urltest/direct/
+     * block/dns entries. A config that already carries a chain is
+     * offered too; used as the partner it runs alone as one hop
+     * (see the file header), which the picker labels in place.
      */
     fun candidates(all: List<Node>, selfId: String): List<Node> =
         all.filter {
             it.id != selfId &&
                 it.kind !in EXCLUDED_KINDS &&
-                !isNative(it) &&
-                isAlone(it)
+                !isNative(it)
         }
+
+    /**
+     * Psiphon settings for a Psiphon profile used as the partner
+     * hop: its own saved chain is not followed, so the child runs
+     * Psiphon alone (region/transport kept, partner cleared). The
+     * saved profile itself is never rewritten.
+     */
+    fun psiphonPartnerSettings(node: Node): PsiphonSettings =
+        Psiphon.settingsOf(node)
+            .copy(mode = "alone", partnerId = "", partnerName = "")
 
     /** True when this node's own outbound already carries a detour. */
     fun hasImportedDetour(node: Node): Boolean {
@@ -181,8 +198,6 @@ object Chain {
             return "A config cannot chain with itself"
         if (partner.kind in EXCLUDED_KINDS || isNative(partner))
             return "This config cannot be a chain hop"
-        if (!isAlone(partner))
-            return "The other config already has a chain. Choose a config that runs alone."
         if (selfIsAether && Aether.isAether(partner))
             return "Aether cannot chain with another Aether profile. Use its Gool or MASQUE-in-MASQUE protocol for nested WARP hops."
         if (selfIsAether && chain.mode == "after" &&
@@ -224,23 +239,34 @@ object Chain {
         if (Psiphon.isPsiphon(node)) {
             val s = Psiphon.settingsOf(node)
             return when (s.mode) {
-                "alone", "server-after" ->
+                // Psiphon first hop (child SOCKS5), Tor/server exit.
+                "alone", "server-after", "tor-after-psiphon" ->
                     ChainPlan(node, partner, ChainChild.PSIPHON)
                 "aether-after", "psiphon-aether" ->
                     ChainPlan(node, partner, ChainChild.PSIPHON_AETHER)
-                else -> ChainPlan(node, partner) // psiphon-after: core outbound
+                // psiphon-after / psiphon-after-tor: the core's own
+                // psiphon outbound detours through the first hop.
+                else -> ChainPlan(node, partner)
             }
         }
         if (Tor.isTor(node)) {
             val s = Tor.settingsOf(node)
             return when {
-                s.needsAether -> ChainPlan(node, partner, ChainChild.AETHER)
-                s.mode == "server-after" && partner != null &&
+                s.mode == "tor-aether" ->
+                    ChainPlan(node, partner, ChainChild.AETHER)
+                // Aether exit after Tor (or after a legacy
+                // server-after Tor chain): --upstream dial.
+                (s.mode == "aether-after-tor" ||
+                    s.mode == "server-after") && partner != null &&
                     Aether.isAether(partner) ->
                     ChainPlan(node, partner, ChainChild.AETHER, upstream = true)
-                s.mode == "tor-after" && partner != null &&
-                    Psiphon.isPsiphon(partner) ->
+                // Psiphon first hop (child SOCKS5), Tor exit.
+                s.mode == "tor-after-psiphon" ||
+                    (s.mode == "tor-after" && partner != null &&
+                        Psiphon.isPsiphon(partner)) ->
                     ChainPlan(node, partner, ChainChild.PSIPHON)
+                // psiphon-after-tor: core psiphon outbound detouring
+                // through Tor, no child process.
                 else -> ChainPlan(node, partner)
             }
         }

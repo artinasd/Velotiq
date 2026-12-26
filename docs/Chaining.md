@@ -1,6 +1,7 @@
 # Universal chaining
 
-Since 1.0.61 every saved config can carry one optional second hop.
+Since 1.0.61 every saved config can carry one optional second hop
+(completed in 1.0.62, see below).
 The chain is chosen in the config's own add/edit form and saved with
 the profile; connecting never asks. **Alone is the default** — a
 config with no chain saved connects exactly as before.
@@ -12,10 +13,18 @@ config with no chain saved connects exactly as before.
 - **VPN endpoint form** (WireGuard, OpenConnect, OpenVPN, IKEv2,
   SSTP, MASQUE, Tailscale): the same Chain select box.
 - **Aether form**: the same Chain select box.
-- **Psiphon / Tor forms**: their existing chain-direction select
-  box, whose partner picker now also accepts the other special
-  profiles (Tor for Psiphon server chains; Psiphon and Aether for
-  Tor server-after, Psiphon for Tor-after).
+- **Psiphon form**: its chain-direction select box — Psiphon
+  alone, server after Psiphon, Psiphon after server, **Tor after
+  Psiphon**, **Psiphon after Tor**, Aether after Psiphon, Psiphon
+  after Aether.
+- **Tor form**: its chain-direction select box — Tor alone,
+  server after Tor, Tor after server, **Psiphon after Tor**,
+  **Tor after Psiphon**, **Aether after Tor**, Tor after Aether.
+  (Before 1.0.62 the Psiphon/Tor/Aether combinations hid inside
+  the server directions and a partner carrying its own chain was
+  not listed at all, so they looked missing; the explicit
+  directions and the full partner list fix that. Chains saved
+  with the old directions keep working unchanged.)
 
 ## Directions
 
@@ -25,11 +34,17 @@ config with no chain saved connects exactly as before.
 - **This config before the other** — traffic goes through this
   config first and exits through the other config.
 
-The other config can be any saved config that runs alone: every
-proxy protocol, every endpoint, and Aether, Psiphon and Tor
-profiles. It cannot be the config itself, a native full config, a
-selector/urltest/direct/block/dns entry, or a config that already
-has a chain — chains are exactly two hops.
+The other config can be any saved config: every proxy protocol,
+every endpoint, and Aether, Psiphon and Tor profiles. It cannot
+be the config itself, a native full config, or a
+selector/urltest/direct/block/dns entry. Chains are exactly two
+hops: a partner that already carries its own saved chain is
+listed too (labelled "runs alone in this chain") and in this
+chain it runs alone as the single other hop — its saved chain is
+neither followed nor overwritten. So a Psiphon profile set to
+Psiphon-after-server still appears in the Tor form and in the
+Chain picker of a v2ray/Aether/etc. config, and there it runs as
+plain Psiphon.
 
 ## How it runs
 
@@ -37,7 +52,10 @@ has a chain — chains are exactly two hops.
   selected config's tag always resolves to the exit hop.
 - A Psiphon first hop runs the Psiphon child process (loopback
   SOCKS5); Psiphon as the exit uses the core's Psiphon outbound
-  detouring through the first hop.
+  detouring through the first hop. That covers both Tor
+  directions: Tor after Psiphon is the Tor outbound detouring
+  through the Psiphon child's SOCKS5, and Psiphon after Tor is
+  the core Psiphon outbound detouring through Tor.
 - An Aether first hop runs the Aether child process; Aether as the
   exit dials its WARP gateway through the first hop with the
   Aether core's `--upstream` option (the core starts first and

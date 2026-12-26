@@ -15,14 +15,22 @@
  * while automatic selection worked.
  *
  * Modes (traffic order, exit last):
- *   alone        -> Tor
- *   server-after -> Tor -> chosen sing-box server (any protocol)
- *   tor-after    -> chosen sing-box server -> Tor
- *   tor-aether   -> Aether (WARP) -> Tor
- * Since 1.0.61 server-after also accepts a Psiphon profile as
- * the exit and an Aether profile as the exit (Aether dials its
- * gateway through Tor with --upstream, see Chain.kt), and
- * tor-after also accepts a Psiphon profile as the first hop.
+ *   alone             -> Tor
+ *   server-after      -> Tor -> chosen sing-box server (any protocol)
+ *   tor-after         -> chosen sing-box server -> Tor
+ *   psiphon-after-tor -> Tor -> Psiphon profile (core psiphon
+ *                        outbound detouring through Tor)
+ *   tor-after-psiphon -> Psiphon profile (child SOCKS5) -> Tor
+ *   aether-after-tor  -> Tor -> Aether (WARP) profile (Aether
+ *                        dials its gateway through Tor with
+ *                        --upstream, see Chain.kt)
+ *   tor-aether        -> Aether (WARP) -> Tor
+ * The explicit Psiphon/Aether modes arrived in 1.0.62: since
+ * 1.0.61 server-after/tor-after silently accepted a Psiphon (and
+ * server-after an Aether) partner, but the labels never said so
+ * and a partner carrying its own chain was hidden, so the
+ * combinations looked missing. The legacy modes keep accepting
+ * those partners exactly as before.
  */
 package com.pira.veloce
 
@@ -49,7 +57,10 @@ data class TorSettings(
             .put("partnerName", partnerName)
 
     val needsServer get() = mode in setOf("server-after", "tor-after")
-    val needsAether get() = mode == "tor-aether"
+    val needsPsiphon
+        get() = mode in setOf("psiphon-after-tor", "tor-after-psiphon")
+    val needsAether get() = mode in setOf("tor-aether", "aether-after-tor")
+    val needsPartner get() = mode != "alone"
 
     companion object {
         fun read(raw: JSONObject?): TorSettings {
@@ -70,7 +81,12 @@ data class TorSettings(
 /** Builds Tor nodes/outbounds and validates their settings. */
 object Tor {
     const val VERSION = "0.4.9.18"
-    val MODES = listOf("alone", "server-after", "tor-after", "tor-aether")
+    val MODES =
+        listOf(
+            "alone", "server-after", "tor-after",
+            "psiphon-after-tor", "tor-after-psiphon",
+            "aether-after-tor", "tor-aether",
+        )
 
     fun cleanName(name: String) =
         name
@@ -125,7 +141,7 @@ object Tor {
         val country = s.exitCountry.trim().uppercase()
         if (country.isNotEmpty() && !Regex("^[A-Z]{2}$").matches(country))
             return "Invalid Tor exit country"
-        if ((s.needsServer || s.needsAether) && s.partnerId.isBlank())
+        if (s.needsPartner && s.partnerId.isBlank())
             return "Choose the other hop for this Tor chain"
         for (line in s.bridges.lines()) {
             val bridge = line.trim()

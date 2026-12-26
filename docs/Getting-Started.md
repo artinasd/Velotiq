@@ -56,16 +56,17 @@ Veloce does not provide servers; bring your own from a provider you trust.
   a while; tap the power button again to cancel. Edit it any time from
   the pencil on its server row. Not available on 32-bit x86.
 - **Psiphon & chaining** — **Servers → + → Psiphon** creates a free
-  Psiphon profile, alone or chained with any server protocol or an
-  Aether profile in either direction (server/Aether after Psiphon, or
-  Psiphon after server/Aether), with an exit country picked from a select box (Automatic by default).
+  Psiphon profile, alone or chained with any server protocol, a Tor
+  profile or an Aether profile in either direction (server/Tor/Aether
+  after Psiphon, or Psiphon after server/Tor/Aether), with an exit country picked from a select box (Automatic by default).
   The chain direction is chosen only in this saved Psiphon profile —
   connecting a server or Aether profile never asks and connects
   directly. Chain Psiphon in front when your server is filtered, or
   behind it when Psiphon is.
 - **Tor & chaining** — **Servers → + → Tor** creates a free Tor
   profile (bundled Tor binary; not on 32-bit x86), alone or chained
-  Tor → server, server → Tor, or Aether (WARP) → Tor, with an
+  Tor → server, server → Tor, Psiphon after Tor, Tor after Psiphon,
+  Aether after Tor, or Tor after Aether (WARP), with an
   optional exit country and bridge lines (bridges are optional;
   the form can fetch them automatically by bridge type
   obfs4/WebTunnel/Snowflake/meek-azure/vanilla with an IPv6

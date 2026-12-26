@@ -822,17 +822,23 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
             { p ->
                 val problem = Psiphon.error(settings)
                 check(problem.isEmpty()) { problem }
-                if (settings.needsServer || settings.needsAether) {
+                if (settings.needsPartner) {
                     val partner = p.nodes.find { it.id == settings.partnerId }
                     check(partner != null) {
                         "The other hop for this Psiphon chain was not found. Edit the profile and choose it again."
                     }
-                    check(Chain.isAlone(partner)) {
-                        "The other config already has a chain. Choose a config that runs alone."
+                    check(partner.id != previousNode?.id) {
+                        "Choose the other hop for this Psiphon chain"
                     }
+                    /*
+                     * A partner with its own saved chain is allowed:
+                     * in this chain it runs alone as one hop and its
+                     * saved chain stays untouched.
+                     */
                     check(
                         when {
                             settings.needsAether -> Aether.isAether(partner)
+                            settings.needsTor -> Tor.isTor(partner)
                             // Server-after / Psiphon-after also accept
                             // a Tor profile as the other hop.
                             else ->
@@ -847,14 +853,18 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
                         error(
                             "Aether after another config needs a MASQUE-family protocol (MASQUE, Gool or MASQUE-in-MASQUE); WireGuard and classic Gool cannot dial through the first hop."
                         )
-                    if (settings.mode == "server-after" &&
+                    if (settings.mode in
+                            setOf(
+                                "server-after", "tor-after-psiphon",
+                                "psiphon-after-tor", "aether-after-tor",
+                            ) &&
                         Chain.hasImportedDetour(partner)
                     )
                         error(
                             "The other config already has its own detour, so it cannot be the exit hop. Choose another config or remove its detour in JSON first."
                         )
                 }
-                if (settings.mode == "psiphon-after")
+                if (settings.exitsViaCoreOutbound)
                     Core.validatePsiphonOutbound(app, settings)
                 val saved =
                     Psiphon.node(
@@ -893,17 +903,23 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
             { p ->
                 val problem = Tor.error(settings)
                 check(problem.isEmpty()) { problem }
-                if (settings.needsServer || settings.needsAether) {
+                if (settings.needsPartner) {
                     val partner = p.nodes.find { it.id == settings.partnerId }
                     check(partner != null) {
                         "The other hop for this Tor chain was not found. Edit the profile and choose it again."
                     }
-                    check(Chain.isAlone(partner)) {
-                        "The other config already has a chain. Choose a config that runs alone."
+                    check(partner.id != previousNode?.id) {
+                        "Choose the other hop for this Tor chain"
                     }
+                    /*
+                     * A partner with its own saved chain is allowed:
+                     * in this chain it runs alone as one hop and its
+                     * saved chain stays untouched.
+                     */
                     check(
                         when {
                             settings.needsAether -> Aether.isAether(partner)
+                            settings.needsPsiphon -> Psiphon.isPsiphon(partner)
                             // Server-after also accepts Psiphon and
                             // Aether (exit, via --upstream); Tor-after
                             // also accepts Psiphon as the first hop.
@@ -916,7 +932,8 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
                                     Psiphon.isPsiphon(partner)
                         }
                     ) { "Choose the other hop for this Tor chain" }
-                    if (settings.mode == "server-after" &&
+                    if (settings.mode in
+                            setOf("server-after", "aether-after-tor") &&
                         Aether.isAether(partner) &&
                         Aether.settingsOf(partner).protocol in
                             setOf("wg", "gool-classic")
@@ -924,7 +941,11 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
                         error(
                             "Aether after another config needs a MASQUE-family protocol (MASQUE, Gool or MASQUE-in-MASQUE); WireGuard and classic Gool cannot dial through the first hop."
                         )
-                    if (settings.mode == "server-after" &&
+                    if (settings.mode in
+                            setOf(
+                                "server-after", "tor-after-psiphon",
+                                "psiphon-after-tor", "aether-after-tor",
+                            ) &&
                         Chain.hasImportedDetour(partner)
                     )
                         error(

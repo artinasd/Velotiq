@@ -2,9 +2,12 @@
  * Shared chain picker for the manual, VPN-endpoint and Aether
  * forms: direction select box (Alone is the default) plus the
  * other-config picker. The partner list is every other saved
- * config that runs alone — all protocols and endpoints plus
- * Aether, Psiphon and Tor profiles. Blocked combinations are
- * explained in place instead of failing only at save time.
+ * config — all protocols and endpoints plus Aether, Psiphon and
+ * Tor profiles, including ones that carry their own chain (in
+ * this chain such a partner runs alone as one hop, labelled in
+ * the list; its saved chain is not changed). Blocked
+ * combinations are explained in place instead of failing only
+ * at save time.
  */
 package com.pira.veloce
 
@@ -21,6 +24,21 @@ val ChainModeLabels =
         "after" to "This config after the other",
         "before" to "This config before the other",
     )
+
+/**
+ * Partner-picker label: name and kind, plus a visible note when
+ * the partner carries its own saved chain — in this chain it
+ * runs alone as one hop and its saved chain stays untouched.
+ */
+fun chainPartnerLabel(node: Node, lang: String): String =
+    node.name + " · " + node.displayKind +
+        if (Chain.isChained(node))
+            " · " + tr(lang, "runs alone in this chain")
+        else ""
+
+/** Note shown under a picker whose chosen partner is chained. */
+const val ChainPartnerAloneNote =
+    "The other config has its own chain. In this chain it runs alone as one hop; its saved chain is not changed."
 
 fun chainModeDesc(mode: String): String =
     when (mode) {
@@ -66,7 +84,7 @@ fun ChainPick(
                 Text(
                     tr(
                         LocalLang.current,
-                        "Add another config first, then chain this one with it. The other config must run alone.",
+                        "Add another config first, then chain this one with it.",
                     ),
                     color = Coral,
                     fontSize = 13.sp,
@@ -76,7 +94,9 @@ fun ChainPick(
                 PsiphonPick(
                     "Other config",
                     chain.partnerId,
-                    partners.map { it.id to (it.name + " · " + it.displayKind) },
+                    partners.map {
+                        it.id to chainPartnerLabel(it, LocalLang.current)
+                    },
                     enabled,
                 ) { id ->
                     val partner = partners.find { it.id == id }
@@ -88,6 +108,13 @@ fun ChainPick(
                     )
                 }
             val partner = profile.nodes.find { it.id == chain.partnerId }
+            if (partner != null && Chain.isChained(partner))
+                Text(
+                    tr(LocalLang.current, ChainPartnerAloneNote),
+                    color = Mist,
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                )
             val problem =
                 if (chain.partnerId.isNotBlank())
                     Chain.error(

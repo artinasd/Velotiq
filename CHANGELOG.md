@@ -16,6 +16,34 @@ Versions follow [Semantic Versioning](https://semver.org).
 
 ---
 
+## [1.0.62] - 2026-12-27
+
+### Fixed
+- **Tor/Psiphon chaining completed**: the Tor form now lists
+  **Psiphon after Tor**, **Tor after Psiphon** and **Aether
+  after Tor** explicitly (beside Tor after Aether), and the
+  Psiphon form lists **Tor after Psiphon** and **Psiphon after
+  Tor** (beside both Aether directions). Before, those
+  combinations hid inside the server directions. Both directions
+  really run: Psiphon first is the Psiphon child process's
+  loopback SOCKS5 (Tor/server detours through it), Psiphon as
+  the exit is the core's Psiphon outbound detouring through
+  Tor/server, and Aether after Tor dials `--upstream` through
+  Tor.
+- **Chained partners are no longer hidden**: every partner
+  picker (manual/v2ray, VPN endpoint, Aether, Psiphon and Tor
+  forms) now lists Psiphon, Tor and Aether profiles even when
+  they carry their own saved chain — e.g. a Psiphon profile set
+  to Psiphon-after-server now appears in the Tor form and in a
+  v2ray/Aether config's Chain picker. In the new chain such a
+  partner runs alone as the single other hop (labelled "runs
+  alone in this chain" in the picker); its saved chain is
+  neither followed nor overwritten, and chains stay exactly
+  two hops. Alone remains the default and chains saved by
+  1.0.61 keep working unchanged.
+
+---
+
 ## [1.0.61] - 2026-12-27
 
 ### Added

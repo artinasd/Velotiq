@@ -1,7 +1,9 @@
 /**
- * Unit tests for universal two-hop chaining (1.0.61): storage,
- * partner rules, blocked combinations, config materialisation
- * and the always-emitted routing rule list.
+ * Unit tests for universal two-hop chaining (1.0.61, completed
+ * in 1.0.62): storage, partner rules (a chained partner is
+ * listed and runs alone as one hop), explicit Psiphon<->Tor and
+ * Aether-after-Tor modes, blocked combinations, config
+ * materialisation and the always-emitted routing rule list.
  */
 package com.pira.veloce
 
@@ -44,12 +46,24 @@ class ChainTest {
     }
 
     @Test
-    fun candidatesExcludeSelfNativeAndChained() {
+    fun candidatesExcludeSelfAndNativeButIncludeChained() {
         val self = generic("self")
         val plain = generic("plain")
         val aether = Aether.node("A", AetherSettings(), "aether-1")
-        val psiphon = Psiphon.node("P", PsiphonSettings(), "psiphon-1")
-        val tor = Tor.node("T", TorSettings(), "tor-1")
+        // A Psiphon profile carrying its own chain (the reported
+        // case: Psiphon after server) must still be listed.
+        val psiphon =
+            Psiphon.node(
+                "Pro",
+                PsiphonSettings(mode = "psiphon-after", partnerId = "plain"),
+                "psiphon-1",
+            )
+        val tor =
+            Tor.node(
+                "T",
+                TorSettings(mode = "tor-after", partnerId = "plain"),
+                "tor-1",
+            )
         val chained =
             Chain.withChain(generic("chained"), ChainSettings("after", "plain"))
         val native =
@@ -63,7 +77,19 @@ class ChainTest {
                 listOf(self, plain, aether, psiphon, tor, chained, native, selector),
                 "self",
             ).map { it.id }
-        assertEquals(listOf("plain", "aether-1", "psiphon-1", "tor-1"), ids)
+        assertEquals(
+            listOf("plain", "aether-1", "psiphon-1", "tor-1", "chained"),
+            ids,
+        )
+        assertTrue(Chain.isChained(psiphon))
+        // Used as a partner, Psiphon runs alone; region is kept
+        // and the saved profile is not rewritten.
+        val partnerSettings = Chain.psiphonPartnerSettings(psiphon)
+        assertEquals("alone", partnerSettings.mode)
+        assertEquals("", partnerSettings.partnerId)
+        assertEquals(
+            "psiphon-after", Psiphon.settingsOf(psiphon).mode
+        )
     }
 
     @Test
@@ -72,12 +98,31 @@ class ChainTest {
         val aether = Aether.node("A", AetherSettings(), "aether-1")
         val wgAether =
             Aether.node("W", AetherSettings(protocol = "wg"), "aether-wg")
-        // Partner must be alone.
+        // A chained partner is allowed: it runs alone as one hop
+        // in this chain, its saved chain untouched.
         val chainedPartner =
             Chain.withChain(generic("c"), ChainSettings("before", "plain"))
-        assertTrue(
-            Chain.error(ChainSettings("after", "c"), "x", chainedPartner)
-                .isNotEmpty()
+        assertEquals(
+            "",
+            Chain.error(ChainSettings("after", "c"), "x", chainedPartner),
+        )
+        val chainedPsiphon =
+            Psiphon.node(
+                "Pro",
+                PsiphonSettings(mode = "psiphon-after", partnerId = "plain"),
+                "psiphon-1",
+            )
+        assertEquals(
+            "",
+            Chain.error(
+                ChainSettings("after", "psiphon-1"), "x", chainedPsiphon
+            ),
+        )
+        assertEquals(
+            "",
+            Chain.error(
+                ChainSettings("before", "psiphon-1"), "x", chainedPsiphon
+            ),
         )
         // Aether with Aether is blocked.
         assertTrue(
@@ -295,6 +340,275 @@ class ChainTest {
         assertEquals(
             0,
             test.getJSONObject("route-rule").getJSONArray("rules").length(),
+        )
+    }
+
+    @Test
+    fun explicitTorPsiphonModesAreOfferedBothWays() {
+        val torLabels = TorModeLabels.map { it.second }
+        assertTrue(torLabels.contains("Psiphon after Tor"))
+        assertTrue(torLabels.contains("Tor after Psiphon"))
+        assertTrue(torLabels.contains("Aether after Tor"))
+        assertTrue(torLabels.contains("Tor after Aether"))
+        val psiphonLabels = PsiphonModeLabels.map { it.second }
+        assertTrue(psiphonLabels.contains("Tor after Psiphon"))
+        assertTrue(psiphonLabels.contains("Psiphon after Tor"))
+        assertTrue(psiphonLabels.contains("Aether after Psiphon"))
+        assertTrue(psiphonLabels.contains("Psiphon after Aether"))
+        // New modes validate with a partner and refuse without one.
+        assertEquals(
+            "",
+            Tor.error(
+                TorSettings(mode = "psiphon-after-tor", partnerId = "p")
+            ),
+        )
+        assertEquals(
+            "",
+            Tor.error(
+                TorSettings(mode = "tor-after-psiphon", partnerId = "p")
+            ),
+        )
+        assertEquals(
+            "",
+            Tor.error(
+                TorSettings(mode = "aether-after-tor", partnerId = "a")
+            ),
+        )
+        assertTrue(Tor.error(TorSettings(mode = "tor-after-psiphon")).isNotEmpty())
+        assertEquals(
+            "",
+            Psiphon.error(
+                PsiphonSettings(mode = "tor-after-psiphon", partnerId = "t")
+            ),
+        )
+        assertEquals(
+            "",
+            Psiphon.error(
+                PsiphonSettings(mode = "psiphon-after-tor", partnerId = "t")
+            ),
+        )
+        assertTrue(
+            Psiphon.error(PsiphonSettings(mode = "psiphon-after-tor"))
+                .isNotEmpty()
+        )
+    }
+
+    @Test
+    fun psiphonAfterTorAndTorAfterPsiphonMaterialise() {
+        // The partner Psiphon profile carries its own chain; in
+        // this chain it runs alone as one hop.
+        val psiphon =
+            Psiphon.node(
+                "Pro",
+                PsiphonSettings(
+                    mode = "psiphon-after", partnerId = "plain",
+                    region = "DE",
+                ),
+                "psiphon-1",
+            )
+        // Tor -> Psiphon: core psiphon outbound detouring via Tor.
+        val torFirst =
+            Tor.node(
+                "T",
+                TorSettings(mode = "psiphon-after-tor", partnerId = "psiphon-1"),
+                "tor-1",
+            )
+        assertEquals(
+            ChainChild.NONE, Chain.plan(torFirst, psiphon).child
+        )
+        val byTag =
+            outbounds(Core.configContent(torFirst, listOf(torFirst, psiphon)))
+                .associateBy { it.getString("tag") }
+        assertEquals("tor", byTag.getValue("tor-1-tor").getString("type"))
+        assertEquals(
+            "psiphon", byTag.getValue("psiphon-1").getString("type")
+        )
+        assertEquals(
+            "tor-1-tor", byTag.getValue("psiphon-1").getString("detour")
+        )
+        assertEquals("DE", byTag.getValue("psiphon-1").getString("egress_region"))
+        assertEquals(
+            "psiphon-1",
+            byTag.getValue("tor-1").getJSONArray("outbounds").getString(0),
+        )
+        // Psiphon -> Tor: Psiphon child SOCKS5 is Tor's detour.
+        val torExit =
+            Tor.node(
+                "T",
+                TorSettings(mode = "tor-after-psiphon", partnerId = "psiphon-1"),
+                "tor-1",
+            )
+        assertEquals(
+            ChainChild.PSIPHON, Chain.plan(torExit, psiphon).child
+        )
+        val byTag2 =
+            outbounds(
+                Core.configContent(
+                    torExit, listOf(torExit, psiphon), aetherPort = 19011
+                )
+            ).associateBy { it.getString("tag") }
+        assertEquals("socks", byTag2.getValue("psiphon-1").getString("type"))
+        assertEquals(19011, byTag2.getValue("psiphon-1").getInt("server_port"))
+        assertEquals("tor", byTag2.getValue("tor-1").getString("type"))
+        assertEquals("psiphon-1", byTag2.getValue("tor-1").getString("detour"))
+    }
+
+    @Test
+    fun psiphonFormTorModesMaterialise() {
+        val tor =
+            Tor.node(
+                "T",
+                TorSettings(mode = "tor-after", partnerId = "plain"),
+                "tor-1",
+            )
+        // Psiphon -> Tor from the Psiphon form.
+        val torExit =
+            Psiphon.node(
+                "P",
+                PsiphonSettings(mode = "tor-after-psiphon", partnerId = "tor-1"),
+                "psiphon-1",
+            )
+        assertEquals(ChainChild.PSIPHON, Chain.plan(torExit, tor).child)
+        val byTag =
+            outbounds(
+                Core.configContent(
+                    torExit, listOf(torExit, tor), aetherPort = 19012
+                )
+            ).associateBy { it.getString("tag") }
+        assertEquals(
+            "socks", byTag.getValue("psiphon-1-psiphon").getString("type")
+        )
+        assertEquals("tor", byTag.getValue("tor-1").getString("type"))
+        assertEquals(
+            "psiphon-1-psiphon", byTag.getValue("tor-1").getString("detour")
+        )
+        assertEquals(
+            "tor-1",
+            byTag.getValue("psiphon-1").getJSONArray("outbounds").getString(0),
+        )
+        // Tor -> Psiphon from the Psiphon form: no child process.
+        val psiphonExit =
+            Psiphon.node(
+                "P",
+                PsiphonSettings(mode = "psiphon-after-tor", partnerId = "tor-1"),
+                "psiphon-1",
+            )
+        assertEquals(ChainChild.NONE, Chain.plan(psiphonExit, tor).child)
+        val byTag2 =
+            outbounds(Core.configContent(psiphonExit, listOf(psiphonExit, tor)))
+                .associateBy { it.getString("tag") }
+        assertEquals("tor", byTag2.getValue("tor-1").getString("type"))
+        assertFalse(byTag2.getValue("tor-1").has("detour"))
+        assertEquals(
+            "psiphon", byTag2.getValue("psiphon-1").getString("type")
+        )
+        assertEquals(
+            "tor-1", byTag2.getValue("psiphon-1").getString("detour")
+        )
+    }
+
+    @Test
+    fun aetherAfterTorUsesUpstreamAndLegacyModesStillWork() {
+        val aether =
+            Aether.node(
+                "A",
+                AetherSettings(
+                    chainMode = "before", chainPartnerId = "plain"
+                ),
+                "aether-1",
+            )
+        val tor =
+            Tor.node(
+                "T",
+                TorSettings(mode = "aether-after-tor", partnerId = "aether-1"),
+                "tor-1",
+            )
+        val plan = Chain.plan(tor, aether)
+        assertEquals(ChainChild.AETHER, plan.child)
+        assertTrue(plan.upstream)
+        val config =
+            Core.configContent(
+                tor, listOf(tor, aether),
+                aetherPort = 19013, upstreamPort = 19014,
+            )
+        val root = JSONObject(config)
+        val inbound = root.getJSONArray("inbounds").getJSONObject(0)
+        assertEquals("tor-1-tor", inbound.getString("detour"))
+        val byTag = outbounds(config).associateBy { it.getString("tag") }
+        assertEquals("tor", byTag.getValue("tor-1-tor").getString("type"))
+        assertEquals(19013, byTag.getValue("tor-1").getInt("server_port"))
+
+        // Legacy server-after/tor-after with a Psiphon partner
+        // (saved by 1.0.61) keep materialising the same way.
+        val psiphon = Psiphon.node("P", PsiphonSettings(), "psiphon-1")
+        val legacyAfter =
+            Tor.node(
+                "T",
+                TorSettings(mode = "server-after", partnerId = "psiphon-1"),
+                "tor-1",
+            )
+        val legacyByTag =
+            outbounds(Core.configContent(legacyAfter, listOf(legacyAfter, psiphon)))
+                .associateBy { it.getString("tag") }
+        assertEquals(
+            "tor-1-tor", legacyByTag.getValue("psiphon-1").getString("detour")
+        )
+        val legacyBefore =
+            Tor.node(
+                "T",
+                TorSettings(mode = "tor-after", partnerId = "psiphon-1"),
+                "tor-1",
+            )
+        assertEquals(
+            ChainChild.PSIPHON, Chain.plan(legacyBefore, psiphon).child
+        )
+    }
+
+    @Test
+    fun genericAndAetherChainWithChainedPsiphonPartner() {
+        val psiphon =
+            Psiphon.node(
+                "Pro",
+                PsiphonSettings(mode = "psiphon-after", partnerId = "plain"),
+                "psiphon-1",
+            )
+        // v2ray config after the chained Psiphon profile: Psiphon
+        // child first, this config exits through it.
+        val after =
+            Chain.withChain(generic("node"), ChainSettings("after", "psiphon-1"))
+        assertEquals(ChainChild.PSIPHON, Chain.plan(after, psiphon).child)
+        val byTag =
+            outbounds(
+                Core.configContent(
+                    after, listOf(after, psiphon), aetherPort = 19015
+                )
+            ).associateBy { it.getString("tag") }
+        assertEquals("socks", byTag.getValue("psiphon-1").getString("type"))
+        assertEquals("psiphon-1", byTag.getValue("node").getString("detour"))
+        // v2ray config before it: Psiphon exit via core outbound.
+        val before =
+            Chain.withChain(generic("node"), ChainSettings("before", "psiphon-1"))
+        assertEquals(ChainChild.NONE, Chain.plan(before, psiphon).child)
+        val byTag2 =
+            outbounds(Core.configContent(before, listOf(before, psiphon)))
+                .associateBy { it.getString("tag") }
+        assertEquals(
+            "psiphon", byTag2.getValue("psiphon-1").getString("type")
+        )
+        assertEquals(
+            "node-hop", byTag2.getValue("psiphon-1").getString("detour")
+        )
+        // Aether with the chained Psiphon partner: internal child.
+        val aether =
+            Aether.node(
+                "A",
+                AetherSettings(
+                    chainMode = "after", chainPartnerId = "psiphon-1"
+                ),
+                "aether-1",
+            )
+        assertEquals(
+            ChainChild.PSIPHON_AETHER, Chain.plan(aether, psiphon).child
         )
     }
 }
