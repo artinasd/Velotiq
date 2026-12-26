@@ -23,19 +23,172 @@ import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.platform.LocalContext
 import java.util.Locale
 import kotlin.math.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+
+/** Fonts scoped exclusively to the Home brand lockup ("Arq" / "by ArtiqVPN"). */
+private val HomeBrandTitleFont = FontFamily(Font(R.font.exo2_bold, FontWeight.Bold))
+private val HomeBrandBylineFont = FontFamily(Font(R.font.rajdhani_semibold, FontWeight.SemiBold))
+
+private val HomeBrandLineHeightStyle =
+    LineHeightStyle(
+        alignment = LineHeightStyle.Alignment.Center,
+        trim = LineHeightStyle.Trim.None,
+    )
+
+/** Colors used only by the Home brand byline and toolbar. */
+internal data class HomeHeaderPalette(
+    val bylineWord: Color,
+    val bylineBrand: Color,
+    val plusFill: Color,
+    val plusBorder: Color,
+    val qrFill: Color,
+    val qrBorder: Color,
+    val importGlyph: Color,
+    val mutedGlyph: Color,
+)
+
+internal fun homeHeaderPaletteFor(isDark: Boolean, accent: Color): HomeHeaderPalette {
+    val isDefaultLightBlue = !isDark && accent == lightAccents[DEFAULT_ACCENT]
+    val darkPanel = Color(0xff141826)
+    val darkLine = Color(0xff2a3043)
+    val lightPanel = Color(0xffffffff)
+    val lightLine = Color(0xffd8deeb)
+    val panel = if (isDark) darkPanel else lightPanel
+    val line = if (isDark) darkLine else lightLine
+    val mist = if (isDark) Color(0xffabb2c8) else Color(0xff4f586c)
+    return when {
+        isDefaultLightBlue ->
+            HomeHeaderPalette(
+                bylineWord = Color(0xff526179),
+                bylineBrand = Color(0xff435578),
+                plusFill = Color(0xffe2ebff),
+                plusBorder = Color(0xffd3e0fa),
+                qrFill = Color(0xffe8efff),
+                qrBorder = Color(0xffd9e4fa),
+                importGlyph = accent,
+                mutedGlyph = mist,
+            )
+        !isDark ->
+            HomeHeaderPalette(
+                bylineWord = Color(0xff526179),
+                bylineBrand = Color(0xff435578),
+                plusFill = accent.copy(alpha = 0.13f).compositeOver(panel),
+                plusBorder = accent.copy(alpha = 0.24f).compositeOver(line),
+                qrFill = accent.copy(alpha = 0.09f).compositeOver(panel),
+                qrBorder = accent.copy(alpha = 0.18f).compositeOver(line),
+                importGlyph = accent,
+                mutedGlyph = mist,
+            )
+        else ->
+            HomeHeaderPalette(
+                bylineWord = Color(0xff929db5),
+                bylineBrand = Color(0xffb8c4dc),
+                plusFill = accent.copy(alpha = 0.18f).compositeOver(panel),
+                plusBorder = accent.copy(alpha = 0.28f).compositeOver(line),
+                qrFill = accent.copy(alpha = 0.13f).compositeOver(panel),
+                qrBorder = accent.copy(alpha = 0.22f).compositeOver(line),
+                importGlyph = accent,
+                mutedGlyph = mist,
+            )
+    }
+}
+
+/** Placement computed for the responsive Home header (single-row or wrapped). */
+internal data class HomeTopBarPlacement(
+    val widthPx: Int,
+    val heightPx: Int,
+    val wrapped: Boolean,
+    val horizontalPadPx: Int,
+    val brandX: Int,
+    val brandY: Int,
+    val actionsX: Int,
+    val actionsY: Int,
+)
+
+internal fun computeHomeTopBarLayout(
+    maxWidthPx: Int,
+    compactBreakpointPx: Int,
+    normalPadPx: Int,
+    compactPadPx: Int,
+    normalGapPx: Int,
+    compactGapPx: Int,
+    verticalGapPx: Int,
+    brandWidthPx: Int,
+    brandHeightPx: Int,
+    actionsWidthPx: Int,
+    actionsHeightPx: Int,
+): HomeTopBarPlacement {
+    val compact = maxWidthPx <= compactBreakpointPx
+    val pad = if (compact) compactPadPx else normalPadPx
+    val minGap = if (compact) compactGapPx else normalGapPx
+    val contentWidth = (maxWidthPx - pad * 2).coerceAtLeast(0)
+    val singleRow = brandWidthPx + minGap + actionsWidthPx <= contentWidth
+    return if (singleRow) {
+        val height = max(brandHeightPx, actionsHeightPx)
+        HomeTopBarPlacement(
+            widthPx = maxWidthPx,
+            heightPx = height,
+            wrapped = false,
+            horizontalPadPx = pad,
+            brandX = pad,
+            brandY = (height - brandHeightPx) / 2,
+            actionsX = (maxWidthPx - pad - actionsWidthPx).coerceAtLeast(pad),
+            actionsY = (height - actionsHeightPx) / 2,
+        )
+    } else {
+        HomeTopBarPlacement(
+            widthPx = maxWidthPx,
+            heightPx = brandHeightPx + verticalGapPx + actionsHeightPx,
+            wrapped = true,
+            horizontalPadPx = pad,
+            brandX = pad,
+            brandY = 0,
+            actionsX = (maxWidthPx - pad - actionsWidthPx).coerceAtLeast(pad),
+            actionsY = brandHeightPx + verticalGapPx,
+        )
+    }
+}
+
+/** Shared geometry for the enlarged 104 dp dial face inside the 176 dp portal area. */
+internal object HomeDialMetrics {
+    const val PORTAL_DP = 176f
+    const val FACE_DIAMETER_DP = 104f
+    const val FACE_RADIUS_DP = 52f
+    const val WAVE_REF_RATIO = 0.265f
+    const val INNER_BEVEL_INSET_DP = 3.4f
+    const val ARC_RADIUS_DP = 58.6f
+    val RING_RADII_DP = floatArrayOf(64f, 72f, 80f)
+    const val TICK_INNER_DP = 66f
+    const val TICK_MINOR_OUTER_DP = 67.5f
+    const val TICK_MAJOR_OUTER_DP = 69.25f
+    const val POWER_ICON_DP = 45f
+    const val SPINNER_FRACTION = 0.56f
+}
 
 /** The Home screen (see the file header). */
 @Composable
@@ -86,39 +239,26 @@ fun Home(
                 if (node != null) "Tap to connect"
                 else if (p.nodes.isEmpty()) "Import a server to begin" else "Choose a server"
         }
+    val accent = tint
+    val isDark = darkTheme
+    val headerPalette = remember(isDark, accent) { homeHeaderPaletteFor(isDark, accent) }
+
     Box(Modifier.fillMaxWidth()) {
-        val portalSize = 176.dp
+        val portalSize = HomeDialMetrics.PORTAL_DP.dp
         Column(
-            Modifier.fillMaxWidth()
-                .padding(bottom = 6.dp),
+            Modifier.fillMaxWidth().padding(bottom = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Image(
-                    painterResource(R.drawable.arq_icon),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.size(32.dp).clip(RoundedCornerShape(9.dp)),
-                )
-                Text(
-                    "Arq",
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = if (langOf(lang).rtl) 0.sp else (-.8).sp,
-                    maxLines = 1,
-                    modifier = Modifier.padding(start = 9.dp).weight(1f),
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    RoundIcon(Icons.Outlined.Add, "Paste from clipboard", onClick = onQuickImport, enabled = !busy)
-                    RoundIcon(Icons.Outlined.QrCodeScanner, "Scan QR code", onClick = onQrImport, enabled = !busy)
-                    RoundIcon(Icons.Outlined.MoreHoriz, "More options", onClick = onAdd, enabled = !busy)
-                    RoundIcon(Icons.Outlined.Settings, "Settings", onClick = onSettings)
-                }
-            }
+            HomeTopBar(
+                lang = lang,
+                busy = busy,
+                palette = headerPalette,
+                onQuickImport = onQuickImport,
+                onQrImport = onQrImport,
+                onAdd = onAdd,
+                onSettings = onSettings,
+            )
             Row(
                 Modifier.padding(horizontal = 20.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -133,7 +273,7 @@ fun Home(
                         Modifier.size(7.dp)
                             .background(
                                 when {
-                                    active -> tint
+                                    active -> accent
                                     phase == Phase.STARTING -> Violet
                                     else -> Mist
                                 },
@@ -144,7 +284,7 @@ fun Home(
                         tr(lang, status).uppercase(),
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = if (active) tint else Mist,
+                        color = if (active) accent else Mist,
                         letterSpacing = if (langOf(lang).rtl) 0.sp else 2.sp,
                     )
                 }
@@ -157,7 +297,7 @@ fun Home(
                 ) {
                     ConnectionDial(active, phase == Phase.STARTING, Modifier.matchParentSize())
                     Box(
-                        Modifier.size(portalSize * .52f)
+                        Modifier.size(HomeDialMetrics.FACE_DIAMETER_DP.dp)
                             .clip(CircleShape)
                             .clickable(
                                 enabled = !busy && phase != Phase.STOPPING,
@@ -170,14 +310,14 @@ fun Home(
                         if (phase == Phase.STARTING || phase == Phase.STOPPING) {
                             ConnectingSpinner(
                                 if (phase == Phase.STARTING && p.policy.motion) connectingSince else null,
-                                Modifier.fillMaxSize(.58f),
+                                Modifier.fillMaxSize(HomeDialMetrics.SPINNER_FRACTION),
                             )
                         } else {
                             Icon(
                                 Icons.Outlined.PowerSettingsNew,
                                 tr(lang, action),
-                                tint = if (active) OnTint else tint,
-                                modifier = Modifier.fillMaxSize(.46f),
+                                tint = if (active) OnTint else accent,
+                                modifier = Modifier.size(HomeDialMetrics.POWER_ICON_DP.dp),
                             )
                         }
                     }
@@ -199,7 +339,7 @@ fun Home(
                 if (!showPing)
                     Text(
                         tr(lang, action),
-                        color = if (active) tint else Ice,
+                        color = if (active) accent else Ice,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Medium,
                     )
@@ -223,7 +363,7 @@ fun Home(
                         Icon(
                             Icons.Outlined.Speed,
                             null,
-                            tint = if (ping?.problem != null) Coral else tint,
+                            tint = if (ping?.problem != null) Coral else accent,
                             modifier = Modifier.size(16.dp),
                         )
                         Text(
@@ -233,7 +373,7 @@ fun Home(
                                     ping?.problem != null -> Coral
                                     ping?.median != null && ping.median > 500 ->
                                         Violet
-                                    else -> tint
+                                    else -> accent
                                 },
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -261,6 +401,214 @@ fun Home(
     }
 }
 
+@Composable
+private fun HomeTopBar(
+    lang: String,
+    busy: Boolean,
+    palette: HomeHeaderPalette,
+    onQuickImport: () -> Unit,
+    onQrImport: () -> Unit,
+    onAdd: () -> Unit,
+    onSettings: () -> Unit,
+) {
+    Layout(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        content = {
+            HomeBrandLockup(palette)
+            HomeToolbarActions(
+                lang = lang,
+                busy = busy,
+                palette = palette,
+                onQuickImport = onQuickImport,
+                onQrImport = onQrImport,
+                onAdd = onAdd,
+                onSettings = onSettings,
+            )
+        },
+    ) { measurables, constraints ->
+        val maxWidth = constraints.maxWidth
+        val compactBreakpointPx = 350.dp.roundToPx()
+        val normalPadPx = 20.dp.roundToPx()
+        val compactPadPx = 12.dp.roundToPx()
+        val normalGapPx = 5.dp.roundToPx()
+        val compactGapPx = 2.dp.roundToPx()
+        val verticalGapPx = 2.dp.roundToPx()
+        val pad = if (maxWidth <= compactBreakpointPx) compactPadPx else normalPadPx
+        val contentWidth = (maxWidth - pad * 2).coerceAtLeast(0)
+        val childConstraints =
+            Constraints(
+                minWidth = 0,
+                maxWidth = contentWidth,
+                minHeight = 0,
+                maxHeight = constraints.maxHeight,
+            )
+        val brandPlaceable = measurables[0].measure(childConstraints)
+        val actionsPlaceable = measurables[1].measure(childConstraints)
+        val placement =
+            computeHomeTopBarLayout(
+                maxWidthPx = maxWidth,
+                compactBreakpointPx = compactBreakpointPx,
+                normalPadPx = normalPadPx,
+                compactPadPx = compactPadPx,
+                normalGapPx = normalGapPx,
+                compactGapPx = compactGapPx,
+                verticalGapPx = verticalGapPx,
+                brandWidthPx = brandPlaceable.width,
+                brandHeightPx = brandPlaceable.height,
+                actionsWidthPx = actionsPlaceable.width,
+                actionsHeightPx = actionsPlaceable.height,
+            )
+        layout(placement.widthPx, placement.heightPx) {
+            brandPlaceable.placeRelative(placement.brandX, placement.brandY)
+            actionsPlaceable.placeRelative(placement.actionsX, placement.actionsY)
+        }
+    }
+}
+
+@Composable
+private fun HomeBrandLockup(palette: HomeHeaderPalette) {
+    val byline =
+        remember(palette.bylineWord, palette.bylineBrand) {
+            buildAnnotatedString {
+                withStyle(
+                    SpanStyle(
+                        fontSize = 11.5.sp,
+                        color = palette.bylineWord,
+                    )
+                ) {
+                    append("by")
+                }
+                withStyle(
+                    SpanStyle(
+                        color = palette.bylineBrand,
+                    )
+                ) {
+                    append(" ArtiqVPN")
+                }
+            }
+        }
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        Row(
+            modifier = Modifier.heightIn(min = 48.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Image(
+                painter = painterResource(R.drawable.arq_icon),
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.size(width = 32.dp, height = 34.dp),
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(
+                    text = "Arq",
+                    fontFamily = HomeBrandTitleFont,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 24.sp,
+                    lineHeight = 26.sp,
+                    letterSpacing = (-0.5).sp,
+                    color = Ice,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    style =
+                        LocalTextStyle.current.copy(
+                            textDirection = TextDirection.Ltr,
+                            platformStyle = PlatformTextStyle(includeFontPadding = false),
+                            lineHeightStyle = HomeBrandLineHeightStyle,
+                        ),
+                )
+                Text(
+                    text = byline,
+                    fontFamily = HomeBrandBylineFont,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 12.5.sp,
+                    lineHeight = 14.sp,
+                    letterSpacing = 0.22.sp,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    style =
+                        LocalTextStyle.current.copy(
+                            textDirection = TextDirection.Ltr,
+                            platformStyle = PlatformTextStyle(includeFontPadding = false),
+                            lineHeightStyle = HomeBrandLineHeightStyle,
+                        ),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeToolbarActions(
+    lang: String,
+    busy: Boolean,
+    palette: HomeHeaderPalette,
+    onQuickImport: () -> Unit,
+    onQrImport: () -> Unit,
+    onAdd: () -> Unit,
+    onSettings: () -> Unit,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = onSettings, modifier = Modifier.size(48.dp)) {
+            Icon(
+                Icons.Outlined.Settings,
+                tr(lang, "Settings"),
+                tint = palette.mutedGlyph,
+                modifier = Modifier.size(19.dp),
+            )
+        }
+        IconButton(onClick = onAdd, enabled = !busy, modifier = Modifier.size(48.dp)) {
+            Icon(
+                Icons.Outlined.MoreHoriz,
+                tr(lang, "More options"),
+                tint = if (!busy) palette.mutedGlyph else palette.mutedGlyph.copy(alpha = 0.45f),
+                modifier = Modifier.size(19.dp),
+            )
+        }
+        IconButton(onClick = onQrImport, enabled = !busy, modifier = Modifier.size(48.dp)) {
+            Box(
+                Modifier.size(34.dp)
+                    .clip(CircleShape)
+                    .background(if (!busy) palette.qrFill else palette.qrFill.copy(alpha = 0.55f))
+                    .border(
+                        1.dp,
+                        if (!busy) palette.qrBorder else palette.qrBorder.copy(alpha = 0.55f),
+                        CircleShape,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Outlined.QrCodeScanner,
+                    tr(lang, "Scan QR code"),
+                    tint = if (!busy) palette.importGlyph else palette.importGlyph.copy(alpha = 0.45f),
+                    modifier = Modifier.size(19.dp),
+                )
+            }
+        }
+        IconButton(onClick = onQuickImport, enabled = !busy, modifier = Modifier.size(48.dp)) {
+            Box(
+                Modifier.size(34.dp)
+                    .clip(CircleShape)
+                    .background(if (!busy) palette.plusFill else palette.plusFill.copy(alpha = 0.55f))
+                    .border(
+                        1.dp,
+                        if (!busy) palette.plusBorder else palette.plusBorder.copy(alpha = 0.55f),
+                        CircleShape,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Outlined.Add,
+                    tr(lang, "Paste from clipboard"),
+                    tint = if (!busy) palette.importGlyph else palette.importGlyph.copy(alpha = 0.45f),
+                    modifier = Modifier.size(19.dp),
+                )
+            }
+        }
+    }
+}
 
 private const val CONNECT_MOTION_MS = 1_000
 
@@ -320,11 +668,13 @@ private fun ConnectionDial(active: Boolean, starting: Boolean, modifier: Modifie
 
     Spacer(
         modifier.graphicsLayer().drawWithCache {
-            val r = size.minDimension * .265f
+            val unit = size.minDimension / HomeDialMetrics.PORTAL_DP
+            val waveRef = size.minDimension * HomeDialMetrics.WAVE_REF_RATIO
+            val faceRadius = HomeDialMetrics.FACE_RADIUS_DP * unit
             val center = Offset(size.width / 2f, size.height / 2f)
             val surroundingGlow = Brush.radialGradient(
                 listOf(color.copy(.32f), color.copy(.09f), Color.Transparent),
-                center, r * 2.25f,
+                center, waveRef * 2.25f,
             )
             val waveTint = Brush.horizontalGradient(
                 listOf(Color.Transparent, violet.copy(.22f), color.copy(.10f), accent.copy(.24f), Color.Transparent)
@@ -334,46 +684,55 @@ private fun ConnectionDial(active: Boolean, starting: Boolean, modifier: Modifie
                     val j = strand / 11f
                     for (i in 0..56) {
                         val x = i * size.width / 56f
-                        val z = (x - center.x) / r
+                        val z = (x - center.x) / waveRef
                         val bend = (.19f + .41f * j) * sin(z * 2.4f + .75f + j * 2.1f)
-                        val y = center.y + r * (bend + (j - .5f) * .49f + .14f * cos(z * 4.6f - .75f))
+                        val y = center.y + waveRef * (bend + (j - .5f) * .49f + .14f * cos(z * 4.6f - .75f))
                         if (i == 0) moveTo(x, y) else lineTo(x, y)
                     }
                 }
             }
             val majorMarks = Path()
             val minorMarks = Path()
+            val tickInner = HomeDialMetrics.TICK_INNER_DP * unit
+            val tickMinorOuter = HomeDialMetrics.TICK_MINOR_OUTER_DP * unit
+            val tickMajorOuter = HomeDialMetrics.TICK_MAJOR_OUTER_DP * unit
             for (i in 0 until 36) {
                 val angle = i * PI.toFloat() / 18f
                 val direction = Offset(cos(angle), sin(angle))
                 val major = i % 3 == 0
                 val mark = if (major) majorMarks else minorMarks
-                val start = center + direction * (r * 1.35f)
-                val end = center + direction * (r * if (major) 1.42f else 1.38f)
+                val start = center + direction * tickInner
+                val end = center + direction * if (major) tickMajorOuter else tickMinorOuter
                 mark.moveTo(start.x, start.y)
                 mark.lineTo(end.x, end.y)
             }
             val waveStroke = Stroke(.72.dp.toPx())
             val ringStroke = Stroke(1.dp.toPx())
-            val dialFill = Brush.radialGradient(fill, center - Offset(r * .32f, r * .61f), r * 1.7f)
+            val dialFill =
+                Brush.radialGradient(fill, center - Offset(faceRadius * .32f, faceRadius * .61f), faceRadius * 1.7f)
             val dialRim = Brush.sweepGradient(listOf(accent, violet, accent))
             val dialStroke = Stroke(1.8.dp.toPx())
-            val arcRadius = r * 1.13f
+            val innerBevelRadius = faceRadius - HomeDialMetrics.INNER_BEVEL_INSET_DP * unit
+            val arcRadius = HomeDialMetrics.ARC_RADIUS_DP * unit
             val arcTopLeft = center - Offset(arcRadius, arcRadius)
             val arcSize = Size(arcRadius * 2f, arcRadius * 2f)
             val outerArc = Stroke(2.dp.toPx(), cap = StrokeCap.Round)
             val innerArc = Stroke(1.dp.toPx(), cap = StrokeCap.Round)
             onDrawBehind {
-                drawCircle(surroundingGlow, r * 2.25f)
+                drawCircle(surroundingGlow, waveRef * 2.25f)
                 drawPath(waves, waveTint, style = waveStroke)
-                for (i in 0..2) drawCircle(
-                    color.copy(.14f - .035f * i), r * (1.22f + .24f * i), style = ringStroke,
-                )
+                HomeDialMetrics.RING_RADII_DP.forEachIndexed { i, radiusDp ->
+                    drawCircle(
+                        color.copy(.14f - .035f * i),
+                        radiusDp * unit,
+                        style = ringStroke,
+                    )
+                }
                 drawPath(majorMarks, color.copy(.7f), style = ringStroke)
                 drawPath(minorMarks, mist.copy(.24f), style = ringStroke)
-                drawCircle(dialFill, r)
-                drawCircle(dialRim, r, style = dialStroke)
-                drawCircle(ice.copy(.12f), r * .93f, style = ringStroke)
+                drawCircle(dialFill, faceRadius)
+                drawCircle(dialRim, faceRadius, style = dialStroke)
+                drawCircle(ice.copy(.12f), innerBevelRadius, style = ringStroke)
                 drawArc(dialRim, 45f, if (starting) 100f else 255f, false, arcTopLeft, arcSize, style = outerArc)
                 drawArc(dialRim, 320f, 58f, false, arcTopLeft, arcSize, style = innerArc)
             }
@@ -418,13 +777,71 @@ fun bytes(n: Long): String {
         )
 }
 
-@Preview(showBackground = true, backgroundColor = 0xfff4f6fb, widthDp = 393, heightDp = 760)
 @Composable
-private fun HomePreview() {
-    val accent = accentFor(DEFAULT_ACCENT)
-    MaterialTheme(colorScheme = if (darkTheme) darkColorScheme(primary = accent, onBackground = Ice) else lightColorScheme(primary = accent, onBackground = Ice)) {
-        CompositionLocalProvider(LocalContentColor provides Ice) {
-            Home(Profile(policy = Policy(motion = false)), Session(), false, {}, {})
+private fun HomePreviewHost(
+    isDark: Boolean,
+    session: Session = Session(),
+) {
+    val accent = if (isDark) swatches[DEFAULT_ACCENT] else lightAccents[DEFAULT_ACCENT]
+    val bg = if (isDark) Color(0xff080a14) else Color(0xfff4f6fb)
+    val fg = if (isDark) Color(0xfff5f7ff) else Color(0xff141826)
+    val grad =
+        if (isDark) listOf(Color(0xff101426), bg, Color(0xff0a0c17))
+        else listOf(Color(0xffeef2fa), bg, Color(0xffe6ebf5))
+    val prevDark = remember { darkTheme }
+    SideEffect { darkTheme = isDark }
+    DisposableEffect(Unit) { onDispose { darkTheme = prevDark } }
+    MaterialTheme(
+        colorScheme =
+            if (isDark) darkColorScheme(primary = accent, onBackground = fg)
+            else lightColorScheme(primary = accent, onBackground = fg)
+    ) {
+        CompositionLocalProvider(LocalContentColor provides fg) {
+            Box(Modifier.fillMaxWidth().background(Brush.verticalGradient(grad))) {
+                Home(Profile(policy = Policy(motion = false)), session, false, {}, {})
+            }
         }
     }
+}
+
+@Preview(name = "393dp Light", showBackground = true, backgroundColor = 0xfff4f6fb, widthDp = 393, heightDp = 320)
+@Composable
+private fun HomePreview() {
+    HomePreviewHost(isDark = false)
+}
+
+@Preview(name = "393dp Light Connected", showBackground = true, backgroundColor = 0xfff4f6fb, widthDp = 393, heightDp = 320)
+@Composable
+private fun HomePreviewConnected() {
+    HomePreviewHost(isDark = false, session = Session(phase = Phase.ON))
+}
+
+@Preview(name = "393dp Dark", showBackground = true, backgroundColor = 0xff080a14, widthDp = 393, heightDp = 320)
+@Composable
+private fun HomePreviewDark() {
+    HomePreviewHost(isDark = true)
+}
+
+@Preview(name = "320dp Light", showBackground = true, backgroundColor = 0xfff4f6fb, widthDp = 320, heightDp = 340)
+@Composable
+private fun HomePreviewCompact() {
+    HomePreviewHost(isDark = false)
+}
+
+@Preview(name = "320dp Light 1.35x", showBackground = true, backgroundColor = 0xfff4f6fb, widthDp = 320, heightDp = 380, fontScale = 1.35f)
+@Composable
+private fun HomePreviewCompactLargeFont() {
+    HomePreviewHost(isDark = false)
+}
+
+@Preview(name = "393dp Light 1.5x", showBackground = true, backgroundColor = 0xfff4f6fb, widthDp = 393, heightDp = 380, fontScale = 1.5f)
+@Composable
+private fun HomePreviewLargeFont() {
+    HomePreviewHost(isDark = false)
+}
+
+@Preview(name = "320dp Dark 1.35x", showBackground = true, backgroundColor = 0xff080a14, widthDp = 320, heightDp = 380, fontScale = 1.35f)
+@Composable
+private fun HomePreviewCompactDarkLargeFont() {
+    HomePreviewHost(isDark = true)
 }
