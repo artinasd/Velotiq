@@ -838,7 +838,8 @@ object AetherRuntime {
                 settings.copy(peer = ""),
                 false,
                 opCancel,
-            ) { op = it }
+                { op = it },
+            )
         /**
          * The endpoint line is logged before SOCKS5 opens, but the log
          * drain threads can lag a moment behind the greeting.
