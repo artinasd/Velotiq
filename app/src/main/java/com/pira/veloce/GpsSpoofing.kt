@@ -325,7 +325,7 @@ private class AndroidGpsBackend(
         googleQueue.addLast {
             val task = runCatching(operation).getOrElse {
                 // Surface a synchronous failure through the same callback path.
-                com.google.android.gms.tasks.Tasks.forException(it)
+                com.google.android.gms.tasks.Tasks.forException(Exception(it))
             }
             task.addOnCompleteListener { completed ->
                 val notify = done(completed.isSuccessful)
