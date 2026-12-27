@@ -307,6 +307,11 @@ internal fun isConfirmedServerFailure(
         "vpn not prepared",
         "lanAddress",
         "enter credentials",
+        "No selected apps are installed",
+        "Could not select the locked server",
+        "Core did not establish its local tunnel",
+        "The other config for this chain",
+        "Chain core is not running",
     )
     if (nonServerMarkers.any { msg.contains(it, ignoreCase = true) }) return false
     if (reason == StopReason.CORE_STOPPED || trigger == RecoveryTrigger.CORE_STOPPED) return true

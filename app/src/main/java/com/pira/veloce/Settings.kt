@@ -157,6 +157,16 @@ fun Routing(ui: ScreenState, vm: VeloceModel, openApps: () -> Unit, onBack: () -
             vm.save(d) {}
         }
     }
+    /*
+     * Flush a pending autosave when leaving the screen inside the
+     * debounce window; vm.save queues behind an in-flight save
+     * instead of dropping the edit.
+     */
+    val latestD by rememberUpdatedState(d)
+    val latestP by rememberUpdatedState(p)
+    DisposableEffect(Unit) {
+        onDispose { if (latestD != latestP) vm.save(latestD) {} }
+    }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -301,7 +311,15 @@ fun Routing(ui: ScreenState, vm: VeloceModel, openApps: () -> Unit, onBack: () -
             }
         }
         LanShareCard(d) { d = it }
-        Save(ui, d != p) { d = Policy(language = d.language, accent = d.accent, theme = d.theme) }
+        Save(ui, d != p) {
+            // Reset saves the default explicitly right away (queued
+            // behind any in-flight autosave), never only via the
+            // debounce effect.
+            val reset =
+                Policy(language = d.language, accent = d.accent, theme = d.theme)
+            d = reset
+            vm.save(reset) {}
+        }
         Spacer(Modifier.height(12.dp))
     }
 }
@@ -454,6 +472,16 @@ fun Settings(ui: ScreenState, vm: VeloceModel, openRouting: () -> Unit, onBack: 
             kotlinx.coroutines.delay(600)
             vm.save(d) {}
         }
+    }
+    /*
+     * Flush a pending autosave when leaving the screen inside the
+     * debounce window; vm.save queues behind an in-flight save
+     * instead of dropping the edit.
+     */
+    val latestD by rememberUpdatedState(d)
+    val latestP by rememberUpdatedState(p)
+    DisposableEffect(Unit) {
+        onDispose { if (latestD != latestP) vm.save(latestD) {} }
     }
     var mtuText by remember(p) { mutableStateOf(p.mtu.toString()) }
     val presets =
@@ -618,11 +646,11 @@ fun Settings(ui: ScreenState, vm: VeloceModel, openRouting: () -> Unit, onBack: 
                 fontSize = 12.sp,
                 lineHeight = 17.sp,
             )
-            Input(d.bootstrap, { d = d.copy(bootstrap = it.trim()) }, "Bootstrap DNS IP")
+            Input(d.bootstrap, { d = d.copy(bootstrap = it.trim()) }, "Bootstrap / direct DNS address")
             Text(
                 tr(
                     LocalLang.current,
-                    "Infrastructure names such as your server hostname can use direct UDP queries to this IP.",
+                    "Used for infrastructure lookups and direct routes. Use an IP, DNS URL or local for the device resolver.",
                 ),
                 color = Mist,
                 fontSize = 12.sp,
@@ -630,15 +658,15 @@ fun Settings(ui: ScreenState, vm: VeloceModel, openRouting: () -> Unit, onBack: 
             )
             Toggle(
                 "Enable FakeDNS",
-                "Map A and AAAA queries to virtual addresses inside the tunnel",
+                "Map proxied A and AAAA queries to virtual addresses inside the VPN; direct routes use real DNS.",
                 d.fakeDns,
             ) {
                 d = d.copy(fakeDns = it)
             }
-            Toggle("Direct DNS", "Send resolver traffic outside the VPN", d.dnsDirect) {
+            Toggle("Direct DNS", "Use the selected resolver for direct routes and server lookups. Proxied queries remain inside the tunnel.", d.dnsDirect) {
                 d = d.copy(dnsDirect = it)
             }
-            Toggle("Disable DNS cache", "Resolve each request again", d.noCache) {
+            Toggle("Shared DNS cache", "Share caches when FakeDNS and Direct DNS are off; otherwise keep resolver caches separate.", d.noCache) {
                 d = d.copy(noCache = it)
             }
             Toggle(
@@ -1044,7 +1072,15 @@ fun Settings(ui: ScreenState, vm: VeloceModel, openRouting: () -> Unit, onBack: 
             }
             Toggle("Motion", "Animate the home screen", d.motion) { d = d.copy(motion = it) }
         }
-        Save(ui, d != p) { d = Policy(language = d.language, accent = d.accent, theme = d.theme) }
+        Save(ui, d != p) {
+            // Reset saves the default explicitly right away (queued
+            // behind any in-flight autosave), never only via the
+            // debounce effect.
+            val reset =
+                Policy(language = d.language, accent = d.accent, theme = d.theme)
+            d = reset
+            vm.save(reset) {}
+        }
         Text(
             tr(
                 LocalLang.current,
@@ -1102,7 +1138,8 @@ fun Settings(ui: ScreenState, vm: VeloceModel, openRouting: () -> Unit, onBack: 
             TwoLines(
                 "Aether Core " + Aether.VERSION,
                 when {
-                    Aether.available(context) -> tr(LocalLang.current, "Embedded VPN core")
+                    Aether.available(context) ->
+                        tr(LocalLang.current, "Embedded VPN core · Cloudflare WARP")
                     !Aether.cpuSupported() ->
                         tr(
                             LocalLang.current,

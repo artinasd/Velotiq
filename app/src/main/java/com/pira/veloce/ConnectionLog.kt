@@ -459,7 +459,8 @@ object ConnectionLog {
 
     fun readCoreStderrTail(c: Context, maxLines: Int = 40): String =
         runCatching {
-            val file = File(c.getExternalFilesDir(null) ?: c.filesDir, "stderr.log")
+            val file = File(c.filesDir, "stderr.log").takeIf { it.isFile }
+                ?: File(c.getExternalFilesDir(null) ?: c.filesDir, "stderr.log")
             if (!file.isFile) return ""
             val lines = file.readLines(Charsets.UTF_8)
             lines.takeLast(maxLines).joinToString("\n")

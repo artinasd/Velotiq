@@ -150,6 +150,7 @@ fun Veloce(vm: VeloceModel) {
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var showRouting by rememberSaveable { mutableStateOf(false) }
     var showApps by rememberSaveable { mutableStateOf(false) }
+    var showLogs by rememberSaveable { mutableStateOf(false) }
     val homeList = rememberLazyListState()
     val homeState = rememberSaveableStateHolder()
     fun showServers() {
@@ -302,8 +303,9 @@ fun Veloce(vm: VeloceModel) {
         }
         lastImport = ui.imports
     }
-    BackHandler(enabled = showSettings || showRouting || showApps) {
+    BackHandler(enabled = showSettings || showRouting || showApps || showLogs) {
         when {
+            showLogs -> showLogs = false
             showApps -> showApps = false
             showRouting -> showRouting = false
             showSettings -> showSettings = false
@@ -440,6 +442,7 @@ fun Veloce(vm: VeloceModel) {
                         AnimatedContent(
                             targetState =
                                 when {
+                                    showLogs -> 5
                                     showApps -> 4
                                     showRouting -> 2
                                     showSettings -> 3
@@ -507,6 +510,7 @@ fun Veloce(vm: VeloceModel) {
                                             onQuickImport = ::quickImportClipboard,
                                             onQrImport = { if (!ui.busy) quickScanning = true },
                                             onSettings = { showSettings = true },
+                                            onLogs = { showLogs = true },
                                             onToggleServerLock = { wantLocked ->
                                                 if (wantLocked) vm.setServerLock(true)
                                                 else unlockServerLockPrompt = true
@@ -572,6 +576,7 @@ fun Veloce(vm: VeloceModel) {
                                     )
                                 }
                                 4 -> Apps(ui, vm) { showApps = false }
+                                5 -> LogPage(ui.profile.policy, session) { showLogs = false }
                             }
                         }
                         if (ui.busy && ui.refreshModal == null)
@@ -621,10 +626,10 @@ fun Veloce(vm: VeloceModel) {
                     editingNode = null
                 }
             editingAether?.let { (src, node) ->
-                AetherDialog(ui.busy, src, node, vm) { editingAether = null }
+                AetherDialog(ui.busy, src, node, ui.profile, vm) { editingAether = null }
             }
             editingVpn?.let { (src, node) ->
-                VpnDialog(ui.busy, src, node, vm) { editingVpn = null }
+                VpnDialog(ui.busy, src, node, ui.profile, vm) { editingVpn = null }
             }
             editingPsiphon?.let { (src, node) ->
                 PsiphonDialog(ui.busy, src, node, ui.profile, vm) {

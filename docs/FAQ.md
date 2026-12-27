@@ -10,10 +10,11 @@ This is usually DNS or routing, not the server. Check in order:
    DNS and connect directly. If a domestic site still fails, try
    **Off** to compare, then **Automatic** again.
 2. **Old saved settings** — defaults improved over versions (mixed TUN
-   stack, FakeDNS on, MTU 9000). If you installed long ago, your saved
+   stack, FakeDNS on, MTU 1500). If you installed long ago, your saved
    settings may still hold the old values: set stack **Mixed**, enable
-   **FakeDNS** and set MTU **9000** in Settings, or clear the app data
-   to start from the new defaults.
+   **FakeDNS** and set MTU **1500** in Settings (try **1280** on
+   networks that still stall), or clear the app data to start from
+   the new defaults.
 3. **IP strategy** — on IPv6 networks some apps break; try **IPv4 only**
    in [DNS settings](DNS.md#ip-strategy).
 4. **The server itself** — run **Real Delay**; a server that fails the
@@ -32,6 +33,17 @@ Yes. Theme, language, accent and other appearance settings apply live
 with no disconnect. A setting that affects the tunnel itself (DNS,
 routing, per-app mode, transport, LAN sharing, …) reconnects
 seamlessly by itself — you never have to disconnect first.
+
+## It connects, then disconnects right away (Xiaomi / MIUI / HyperOS)
+
+Since 1.0.60 the foreground service, reconnect and cancellation paths
+are hardened against this. If a Xiaomi/Redmi/Poco still kills the
+connection, the firmware battery manager is overriding the app: set
+Veloce's battery saver to **No restrictions**, allow **Autostart** /
+background activity, and lock the app in Recents. To see what the
+core itself reported, double-tap (or long-press) the Veloce logo/name
+on Home for the connection logs — check them before sharing, they can
+contain server names.
 
 ## How do I update?
 

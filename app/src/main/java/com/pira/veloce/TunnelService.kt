@@ -20,6 +20,8 @@ import android.net.NetworkRequest
 import android.net.TrafficStats
 import android.net.VpnService
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.SystemClock
@@ -90,6 +92,7 @@ data class Session(
 object Tunnel {
     val live = MutableStateFlow(Session())
     const val STOP = "com.pira.veloce.DISCONNECT"
+    const val RECONNECT = "com.pira.veloce.RECONNECT"
     const val FAILOVER = "com.pira.veloce.FAILOVER"
     const val CANCEL_FAILOVER = "com.pira.veloce.CANCEL_FAILOVER"
     const val EXTRA_REASON = "com.pira.veloce.STOP_REASON"
@@ -170,23 +173,18 @@ object Tunnel {
         )
     }
 
-    // Switch servers without user disconnect: stop, wait for OFF, reconnect.
     fun reconnect(c: Context, reason: StopReason = StopReason.RECONNECT_SERVER_SWITCH) {
         if (live.value.phase == Phase.OFF) {
             launch(c)
             return
         }
-        stop(c, reason)
-        Thread {
-                repeat(100) {
-                    if (live.value.phase == Phase.OFF) {
-                        launch(c)
-                        return@Thread
-                    }
-                    Thread.sleep(100)
-                }
-            }
-            .start()
+        runCatching {
+            c.startService(
+                Intent(c, TunnelService::class.java)
+                    .setAction(RECONNECT)
+                    .putExtra(EXTRA_REASON, reason.code)
+            )
+        }.onFailure { ConnectionLog.recordLaunchFailure(c, it) }
     }
 }
 
@@ -196,8 +194,16 @@ class TunnelService : VpnService(), CorePlatform {
     private val worker =
         ScheduledThreadPoolExecutor(1).apply {
             setExecuteExistingDelayedTasksAfterShutdownPolicy(false)
+            removeOnCancelPolicy = true
         }
-    private var descriptor: ParcelFileDescriptor? = null
+    private val main = Handler(Looper.getMainLooper())
+    private var startId = 0
+    private var restartRequested = false
+    private var destroyed = false
+    @Volatile private var starting = false
+    @Volatile private var foreground = false
+    @Volatile private var descriptor: ParcelFileDescriptor? = null
+    @Volatile private var protectionWarning = false
     private var policy = Policy()
     private var activeSourceId = ""
     private var activeServerId = ""
@@ -243,9 +249,10 @@ class TunnelService : VpnService(), CorePlatform {
                 )
                 Notification.Builder(this, id)
             } else @Suppress("DEPRECATION") Notification.Builder(this)
-        startForeground(
-            23,
-            builder
+        if (Build.VERSION.SDK_INT >= 31) {
+            builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+        }
+        val notification = builder
                 .setSmallIcon(R.drawable.status)
                 .setContentTitle("Arq")
                 .setContentText(trMessage(policy.language, message))
@@ -261,11 +268,25 @@ class TunnelService : VpnService(), CorePlatform {
                         .build()
                 )
                 .setVisibility(Notification.VISIBILITY_PRIVATE)
-                .build(),
-        )
+                .build()
+        if (!foreground) {
+            startForeground(23, notification)
+            foreground = true
+        } else mgr.notify(23, notification)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        this.startId = startId
+        if (intent?.action == Tunnel.RECONNECT) {
+            if (ending) return if (restartRequested) START_STICKY else START_NOT_STICKY
+            restartRequested = true
+            val reason = StopReason.fromCode(intent.getStringExtra(Tunnel.EXTRA_REASON))
+            cancelled = true
+            Tunnel.autoSwitchGuard.cancelAll()
+            AetherRuntime.cancelConnect()
+            finishSession(reason = reason, keepDesiredConnected = true)
+            return START_STICKY
+        }
         if (intent?.action == Tunnel.CANCEL_FAILOVER) {
             if (failingOver && !running) {
                 failingOver = false
@@ -317,6 +338,14 @@ class TunnelService : VpnService(), CorePlatform {
         }
         if (intent?.action == Tunnel.STOP) {
             val rawReason = StopReason.fromCode(intent.getStringExtra(Tunnel.EXTRA_REASON))
+            val cancelRestart = restartRequested
+            restartRequested = false
+            if (ending && cancelRestart) {
+                ConnectionLog.recordDisconnect(
+                    this, rawReason, rawReason.uiSummary(), uptimeMs = 0L,
+                    keepDesiredConnected = false,
+                )
+            }
             /*
              * Cancelling a connection still in flight (for example
              * Aether's gateway scan) is not an error: flag it and kill
@@ -345,61 +374,57 @@ class TunnelService : VpnService(), CorePlatform {
             return START_NOT_STICKY
         }
         if (intent?.action == VpnService.SERVICE_INTERFACE) {
-            notifyState("Starting Always-on VPN…")
             if (ending) return START_NOT_STICKY
-            if (running || recovering || failingOver) return START_STICKY
-            connectStartedAt = SystemClock.elapsedRealtime()
-            connectedAt = 0L
-            coreStopRetried = false
-            ExitLocations.clearLookup()
-            AetherRuntime.resetConnectCancel()
-            ConnectionLog.recordEvent(this, "ALWAYS_ON_START", "action=SERVICE_INTERFACE", includeSnapshot = true)
-            Tunnel.live.value = Session(Phase.STARTING)
-            worker.execute { startTunnelOnWorker("always_on") }
+            if (starting || running || recovering || failingOver) return START_STICKY
+            notifyState("Starting Always-on VPN…")
+            beginConnection("always_on")
             return START_STICKY
         }
         if (intent == null) {
+            if (ending) return START_NOT_STICKY
+            if (starting || running || recovering || failingOver) return START_STICKY
             notifyState("Restoring VPN…")
-            if (ending) {
-                @Suppress("DEPRECATION") stopForeground(true)
-                stopSelf()
-                return START_NOT_STICKY
-            }
-            if (running || recovering || failingOver) return START_STICKY
             if (ConnectionLog.shouldAutoRestartAfterKill(this)) {
-                connectStartedAt = SystemClock.elapsedRealtime()
-                connectedAt = 0L
-                coreStopRetried = false
-                ExitLocations.clearLookup()
-                AetherRuntime.resetConnectCancel()
-                ConnectionLog.recordEvent(this, "STICKY_RESTART_RECOVER", "desiredConnected=true", includeSnapshot = true)
-                Tunnel.live.value = Session(Phase.STARTING)
-                worker.execute { startTunnelOnWorker("sticky_restart") }
+                beginConnection("sticky_restart")
                 return START_STICKY
             }
             ConnectionLog.recordEvent(this, "SYSTEM_NULL_INTENT_IDLE", "intent=null while idle")
-            @Suppress("DEPRECATION") stopForeground(true)
-            stopSelf()
+            @Suppress("DEPRECATION")
+            stopForeground(true)
+            foreground = false
+            stopSelfResult(startId)
             return START_NOT_STICKY
         }
-        if (ending || running || recovering || failingOver) return START_STICKY
+        if (ending || starting || running || recovering || failingOver) return START_STICKY
+        notifyState("Starting tunnel…")
+        beginConnection("connect")
+        return START_STICKY
+    }
+
+    private fun beginConnection(trigger: String) {
+        starting = true
+        cancelled = false
         connectStartedAt = SystemClock.elapsedRealtime()
         connectedAt = 0L
         coreStopRetried = false
         ExitLocations.clearLookup()
         AetherRuntime.resetConnectCancel()
-        runCatching {
-            policy = Vault.read(this).policy
-            Tunnel.autoRecoverRevoke = policy.autoRecoverRevoke
-            Tunnel.autoSwitchGuard.setServerLock(policy.serverLock)
-        }
-        notifyState(
-            if (policy.serviceMode == "proxy") "Starting local proxy…"
-            else "Starting tunnel…"
-        )
         Tunnel.live.value = Session(Phase.STARTING)
-        worker.execute { startTunnelOnWorker("connect") }
-        return START_STICKY
+        worker.execute {
+            try {
+                when (trigger) {
+                    "always_on" -> ConnectionLog.recordEvent(
+                        this, "ALWAYS_ON_START", "action=SERVICE_INTERFACE", includeSnapshot = true,
+                    )
+                    "sticky_restart" -> ConnectionLog.recordEvent(
+                        this, "STICKY_RESTART_RECOVER", "desiredConnected=true", includeSnapshot = true,
+                    )
+                }
+                startTunnelOnWorker(trigger)
+            } finally {
+                starting = false
+            }
+        }
     }
 
     private fun recoveryTriggerOf(trigger: String): RecoveryTrigger =
@@ -423,6 +448,10 @@ class TunnelService : VpnService(), CorePlatform {
         Tunnel.autoRecoverRevoke = policy.autoRecoverRevoke
         Tunnel.autoSwitchGuard.setServerLock(policy.serverLock)
         val proxyMode = policy.serviceMode == "proxy"
+        protectionWarning = false
+        TunnelLogs.begin(policy.logLevel)
+        TunnelLogs.event("info", "Starting connection")
+        notifyState(if (proxyMode) "Starting local proxy…" else "Starting tunnel…")
         activeSourceId = source.id
         activeServerId = selected.id
         activeServerName = selected.name
@@ -461,61 +490,170 @@ class TunnelService : VpnService(), CorePlatform {
         }
         val effective = selected
         val partner =
-            when {
-                Psiphon.isPsiphon(effective) ->
-                    profile.nodes.find {
-                        it.id == Psiphon.settingsOf(effective).partnerId
-                    }
-                Tor.isTor(effective) ->
-                    profile.nodes.find {
-                        it.id == Tor.settingsOf(effective).partnerId
-                    }
-                else -> null
-            }
+            profile.nodes.find { it.id == Chain.partnerIdOf(effective) }
+        val plan = Chain.plan(effective, partner)
+        /**
+         * Aether (and Psiphon, through the same child process)
+         * normally runs before sing-box starts: it scans for
+         * a gateway (status shows scanning, power button
+         * cancels), then sing-box dials its loopback SOCKS5.
+         * Our own UID is excluded from the VPN in openTun, so
+         * its traffic goes direct and cannot loop into its
+         * own tunnel.
+         *
+         * The one reversed order is an Aether exit after
+         * another hop: sing-box starts first and opens the
+         * loopback chain inbound, then the Aether child
+         * dials its gateway through that first hop with
+         * --upstream. The selector exit port is reserved
+         * before the core starts, so the config already
+         * points at the child that is about to listen.
+         */
         var aetherPort: Int? = null
-        val needsChild =
-            Aether.isAether(effective) ||
-                (Psiphon.isPsiphon(effective) &&
-                    Psiphon.settingsOf(effective).mode != "psiphon-after") ||
-                (Tor.isTor(effective) &&
-                    Tor.settingsOf(effective).needsAether)
-        if (needsChild) {
+        var upstreamPort: Int? = null
+        fun startChild(bindPort: Int? = null): Int {
             Tunnel.live.value = Session(Phase.STARTING, id = selected.id, sourceId = source.id)
             notifyState(
-                if (Psiphon.isPsiphon(effective))
+                if (plan.child == ChainChild.PSIPHON ||
+                    plan.child == ChainChild.PSIPHON_AETHER
+                )
                     "Psiphon is connecting…"
                 else "Aether is scanning for a gateway…"
             )
             AetherRuntime.onTunnelStopped = { log ->
                 if (!ending && !recovering && !failingOver) {
-                    val msg =
+                    val message =
                         if (log.isEmpty())
                             "Aether stopped during startup. Check the network and profile settings."
                         else "Aether stopped during startup: $log"
                     finishSession(
-                        problem = msg,
+                        problem = message,
                         reason = StopReason.START_FAILED,
                         detail = "Aether stopped: $log",
                     )
                 }
             }
-            aetherPort =
-                if (Tor.isTor(effective))
+            return when (plan.child) {
+                ChainChild.AETHER -> {
+                    val aetherNode =
+                        when {
+                            Aether.isAether(effective) -> effective
+                            partner != null && Aether.isAether(partner) ->
+                                partner
+                            else ->
+                                error(
+                                    "The other config for this chain was not found. Edit the profile and choose it again."
+                                )
+                        }
                     AetherRuntime.startTunnel(
-                        this,
-                        checkNotNull(partner) {
-                            "The other hop for this Tor chain was not found. Edit the profile and choose it again."
-                        },
-                        null,
+                        this, aetherNode, null,
+                        upstreamPort = upstreamPort,
+                        bindPort = bindPort,
                     )
-                else AetherRuntime.startTunnel(this, effective, partner)
-            if (ending) {
-                recovering = false
-                return
+                }
+                ChainChild.PSIPHON -> {
+                    val psiphonNode =
+                        when {
+                            Psiphon.isPsiphon(effective) -> effective
+                            partner != null &&
+                                Psiphon.isPsiphon(partner) -> partner
+                            else ->
+                                error(
+                                    "The other config for this chain was not found. Edit the profile and choose it again."
+                                )
+                        }
+                    AetherRuntime.startTunnel(
+                        this, psiphonNode, null, bindPort = bindPort,
+                        /*
+                         * A Psiphon partner hop runs Psiphon
+                         * alone for this chain, whatever chain
+                         * its own profile carries; the selected
+                         * Psiphon profile keeps its saved mode.
+                         */
+                        psiphonSettings =
+                            if (psiphonNode.id == effective.id) null
+                            else Chain.psiphonPartnerSettings(psiphonNode),
+                    )
+                }
+                ChainChild.PSIPHON_AETHER -> {
+                    if (Psiphon.isPsiphon(effective))
+                        AetherRuntime.startTunnel(
+                            this, effective, partner,
+                            bindPort = bindPort,
+                        )
+                    else {
+                        // Aether chained with a Psiphon
+                        // profile: synthesise the Psiphon
+                        // direction; the saved Psiphon
+                        // profile itself stays alone.
+                        val psiphonNode =
+                            checkNotNull(partner) {
+                                "The other config for this chain was not found. Edit the profile and choose it again."
+                            }
+                        val settings =
+                            Psiphon.settingsOf(psiphonNode).copy(
+                                mode =
+                                    if (Chain.of(effective).mode ==
+                                        "after"
+                                    )
+                                        "aether-after"
+                                    else "psiphon-aether",
+                                partnerId = effective.id,
+                                partnerName = effective.name,
+                            )
+                        AetherRuntime.startTunnel(
+                            this, psiphonNode, effective,
+                            bindPort = bindPort,
+                            psiphonSettings = settings,
+                        )
+                    }
+                }
+                ChainChild.NONE ->
+                    error("No chain child to start")
             }
         }
-        Core.startTunnel(this, this, policy, effective, profile.nodes, aetherPort)
-        running = true
+        if (plan.child != ChainChild.NONE && !plan.upstream) {
+            aetherPort = startChild()
+            if (ending || cancelled) return
+        }
+        if (plan.upstream) {
+            upstreamPort = AetherRuntime.freePort()
+            aetherPort = AetherRuntime.freePort()
+        }
+        Core.startTunnel(
+            this, this, policy, effective, profile.nodes,
+            aetherPort, upstreamPort,
+        ) {
+            !ending && !cancelled
+        }
+        if (plan.upstream) {
+            // Core first (chain inbound open), child second;
+            // ON is only published after both are ready.
+            startChild(bindPort = aetherPort)
+            if (ending || cancelled) return
+        }
+        // Do not publish ON simply because native Start returned:
+        // wait for both the OS descriptor and the local core port.
+        val deadline = SystemClock.elapsedRealtime() + 30_000L
+        val port = if (proxyMode) policy.proxyPort else 12334
+        var ready = false
+        while (!ending && SystemClock.elapsedRealtime() < deadline) {
+            if ((proxyMode || descriptor != null) && runCatching {
+                java.net.Socket().use { socket ->
+                    socket.connect(java.net.InetSocketAddress("127.0.0.1", port), 150)
+                }
+                true
+            }.getOrDefault(false)) {
+                ready = true
+                break
+            }
+            Thread.sleep(100)
+        }
+        if (ending || cancelled) return
+        check(ready) { "Core did not establish its local tunnel in time" }
+        Core.selectConnected(effective, Tunnel.autoSwitchGuard.isLocked())
+        if (ending || cancelled) return
+        Core.inspectDns(this, policy)
         if (policy.shareLan) {
             try {
                 LanShare.start(
@@ -536,6 +674,7 @@ class TunnelService : VpnService(), CorePlatform {
             return
         }
         recovering = false
+        running = true
         val uid = Process.myUid()
         val connected =
             Session(
@@ -571,6 +710,7 @@ class TunnelService : VpnService(), CorePlatform {
             )
         }
         Tunnel.live.value = connected
+        TunnelLogs.event("info", "Tunnel ready")
         ExitLocations.startFor(
             connected,
             if (proxyMode) policy.proxyPort else 12334,
@@ -661,7 +801,7 @@ class TunnelService : VpnService(), CorePlatform {
             ) {
                 recovering = false
                 finishSession(
-                    problem = "Open Veloce to enter credentials for this VPN profile.",
+                    problem = "Open Arq to enter credentials for this VPN profile.",
                     reason = StopReason.START_FAILED,
                     detail = "trigger=$trigger missing credentials",
                 )
@@ -687,7 +827,10 @@ class TunnelService : VpnService(), CorePlatform {
                             it.startsWith("Aether") ||
                             it.startsWith("Invalid Aether") ||
                             it.startsWith("Bundled Aether") ||
-                            it.startsWith("Disconnect Aether")
+                            it.startsWith("Disconnect Aether") ||
+                            it.startsWith("The other config") ||
+                            it == "No selected apps are installed." ||
+                            it == "Could not select the locked server."
                     }
                         ?: "Could not start. Check the server, VPN permission, selected apps and DNS."
                 val loadedProfile = profile
@@ -1026,6 +1169,9 @@ class TunnelService : VpnService(), CorePlatform {
             running = false
             runCatching { descriptor?.close() }
             descriptor = null
+            NetMonitor.stop(this)
+            TunnelLogs.event(if (reason.isError && !cancelled) "error" else "info",
+                if (cancelled) "Connection cancelled" else uiProblem ?: uiNote ?: "Disconnected")
             var finalProblem = uiProblem
             if (reason == StopReason.ON_REVOKE && policy.serviceMode != "proxy" && detail != "otherVpnActive=true") {
                 val otherVpn = ConnectionLog.hasActiveVpnTransport(this)
@@ -1033,14 +1179,26 @@ class TunnelService : VpnService(), CorePlatform {
                 ConnectionLog.recordPostRevokeCheck(this, otherVpn, refined)
                 if (refined != null) finalProblem = refined
             }
-            @Suppress("DEPRECATION") stopForeground(true)
-            stopSelf()
-            Tunnel.live.value =
-                Session(
-                    problem = if (cancelled) null else finalProblem,
-                    disconnectNote = uiNote,
-                )
-            worker.shutdown()
+            main.post {
+                if (!destroyed && restartRequested) {
+                    restartRequested = false
+                    ending = false
+                    beginConnection("connect")
+                } else {
+                    if (!destroyed) {
+                        @Suppress("DEPRECATION")
+                        stopForeground(true)
+                        foreground = false
+                    }
+                    if (!destroyed || Tunnel.live.value.phase == Phase.STOPPING) {
+                        Tunnel.live.value = Session(
+                            problem = if (cancelled && reason != StopReason.SERVICE_DESTROYED) null else finalProblem,
+                            disconnectNote = uiNote,
+                        )
+                    }
+                    if (!destroyed) stopSelfResult(startId)
+                }
+            }
         }
     }
 
@@ -1245,7 +1403,11 @@ class TunnelService : VpnService(), CorePlatform {
     }
 
     override fun onDestroy() {
-        if (!ending && (running || recovering || Tunnel.live.value.phase == Phase.STARTING)) {
+        destroyed = true
+        restartRequested = false
+        if (!ending && (starting || running || recovering || failingOver)) {
+            cancelled = true
+            AetherRuntime.cancelConnect()
             finishSession(
                 problem = StopReason.SERVICE_DESTROYED.uiSummary(),
                 reason = StopReason.SERVICE_DESTROYED,
@@ -1253,21 +1415,29 @@ class TunnelService : VpnService(), CorePlatform {
         } else {
             ConnectionLog.recordEvent(this, "SERVICE_DESTROYED_AFTER_STOP", "ending=$ending")
         }
+        worker.shutdown()
         super.onDestroy()
     }
 
     override fun autoDetectInterfaceControl(fd: Int) {
-        protect(fd)
+        if (policy.serviceMode != "proxy" && !protect(fd) && !protectionWarning) {
+            protectionWarning = true
+            TunnelLogs.event("warn", "Android refused socket protection; app UID is excluded from the VPN.")
+        }
     }
 
     override fun sendNotification(notification: CoreNotification) {}
 
     override fun cancelNotification(identifier: String, typeID: Int) {}
 
-    private fun includeApp(builder: Builder, name: String) {
-        if (name == packageName) return
-        runCatching { builder.addAllowedApplication(name) }
-            .onFailure { if (it !is PackageManager.NameNotFoundException) throw it }
+    private fun includeApp(builder: Builder, name: String): Boolean {
+        if (name == packageName) return false
+        return try {
+            builder.addAllowedApplication(name)
+            true
+        } catch (_: PackageManager.NameNotFoundException) {
+            false
+        }
     }
 
     private fun excludeApp(builder: Builder, name: String) {
@@ -1291,12 +1461,12 @@ class TunnelService : VpnService(), CorePlatform {
                     options.inet4RouteAddress.forEach {
                         builder.addRoute(IpPrefix(java.net.InetAddress.getByName(it.address), it.prefix))
                     }
-                else builder.addRoute("0.0.0.0", 0)
+                else if (options.inet4Address.isNotEmpty()) builder.addRoute("0.0.0.0", 0)
                 if (options.inet6RouteAddress.isNotEmpty())
                     options.inet6RouteAddress.forEach {
                         builder.addRoute(IpPrefix(java.net.InetAddress.getByName(it.address), it.prefix))
                     }
-                else builder.addRoute("::", 0)
+                else if (options.inet6Address.isNotEmpty()) builder.addRoute("::", 0)
                 options.inet4RouteExcludeAddress.forEach {
                     builder.excludeRoute(IpPrefix(java.net.InetAddress.getByName(it.address), it.prefix))
                 }
@@ -1304,8 +1474,10 @@ class TunnelService : VpnService(), CorePlatform {
                     builder.excludeRoute(IpPrefix(java.net.InetAddress.getByName(it.address), it.prefix))
                 }
             } else {
-                options.inet4RouteRange.forEach { builder.addRoute(it.address, it.prefix) }
-                options.inet6RouteRange.forEach { builder.addRoute(it.address, it.prefix) }
+                if (options.inet4Address.isNotEmpty())
+                    options.inet4RouteRange.forEach { builder.addRoute(it.address, it.prefix) }
+                if (options.inet6Address.isNotEmpty())
+                    options.inet6RouteRange.forEach { builder.addRoute(it.address, it.prefix) }
             }
             /**
              * Anti-loop: our own app (and therefore the Aether child
@@ -1316,17 +1488,20 @@ class TunnelService : VpnService(), CorePlatform {
             val selected = policy.packages - packageName
             when (policy.mode) {
                 "only" -> {
-                    check(selected.isNotEmpty())
-                    selected.forEach { includeApp(builder, it) }
+                    check(selected.count { includeApp(builder, it) } > 0) {
+                        "No selected apps are installed."
+                    }
                 }
                 "except" -> {
                     excludeApp(builder, packageName)
                     selected.forEach { excludeApp(builder, it) }
                 }
                 else -> {
-                    if (options.includePackage.isNotEmpty())
-                        options.includePackage.forEach { includeApp(builder, it) }
-                    else {
+                    if (options.includePackage.isNotEmpty()) {
+                        check(options.includePackage.count { includeApp(builder, it) } > 0) {
+                            "No selected apps are installed."
+                        }
+                    } else {
                         options.excludePackage.forEach { excludeApp(builder, it) }
                         excludeApp(builder, packageName)
                     }

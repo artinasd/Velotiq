@@ -21,16 +21,23 @@ must be resolved before the tunnel exists. The bootstrap resolver
 
 ## FakeDNS
 
-Enabled by default. Apps receive fake IP addresses, and the core maps
-each fake IP back to its domain when routing. This keeps domain-based
-rules (including [region routing](Region-Routing.md)) accurate even for
-apps that only connect by IP, and avoids leaking real lookups.
+Enabled by default, in real VPN mode (the fake IPs need the TUN; it
+does not apply to proxy-only mode or disconnected delay tests). Apps
+receive fake IP addresses in the core's `198.18.0.0/15` / `fc00::/18`
+ranges, and the core maps each fake IP back to its domain when
+routing. This keeps domain-based rules (including
+[region routing](Region-Routing.md)) accurate even for apps that only
+connect by IP. Direct routes and server hostnames still resolve with
+real DNS through the direct resolver group.
 
 ## Direct DNS
 
-**Direct DNS** sends resolver traffic outside the VPN instead of through
-the proxy. It is faster on some networks, but your ISP can see the
-queries. Leave it off unless you have a reason.
+With **Direct DNS** on, your chosen resolver also becomes the direct
+resolver: proxy-server hostnames and direct-routed domains are
+resolved with it outside the tunnel instead of with the bootstrap
+address. Ordinary proxied domains still use the remote resolver
+through the proxy — this switch does not send all DNS outside the
+VPN. Leave it off unless you have a reason.
 
 Regional domains always use local system DNS when region routing is on —
 see [Region Routing](Region-Routing.md#local-dns-for-regional-domains).
@@ -48,6 +55,7 @@ If some apps fail to load on an IPv6 network, try **IPv4 only**.
 
 ## Cache
 
-**Disable DNS cache** resolves every request again. It is slower, but
-useful when a site changed its address and stale answers keep you on a
-dead server.
+**Shared DNS cache** shares one cache between the direct and remote
+resolvers while FakeDNS and Direct DNS are off. With FakeDNS or
+Direct DNS on, the caches are kept separate so a direct answer can
+never poison a proxied lookup (and the other way around).

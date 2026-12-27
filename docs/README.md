@@ -22,6 +22,7 @@ jump straight to the guide you need.
 | Guide | What it covers |
 | --- | --- |
 | [Getting Started](Getting-Started.md) | Install, import a subscription or link, first connection, switching servers |
+| [Universal chaining](Chaining.md) | Two-hop chains for every config, Alone by default, directions, wiring and limits |
 | [Profiles and subscriptions](Profiles.md) | Every import format, protocol coverage, manual servers, deep links |
 | [Region Routing](Region-Routing.md) | Iran, China, Russia, Afghanistan, Indonesia, Turkey, Brazil and Other regions; Off / Automatic / Custom modes, GeoSite and GeoIP lists, local DNS for regional domains |
 | [DNS](DNS.md) | Resolver, bootstrap DNS, FakeDNS, direct DNS and IP strategy |
@@ -34,6 +35,7 @@ jump straight to the guide you need.
 | --- | --- |
 | [Building](Building.md) | Build from source, requirements, CI core cache, signing and releases |
 | [Testing](Testing.md) | Automated checks, device matrix and the release checklist |
+| [Android connection hardening](Android-Connection-Hardening.md) | 1.0.60 service/DNS hardening, what changed and its limits, device acceptance checklist |
 | [Contributing](../CONTRIBUTING.md) | Code style, tests and pull request rules |
 
 ## Elsewhere
