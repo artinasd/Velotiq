@@ -14,7 +14,7 @@ Versions follow [Semantic Versioning](https://semver.org).
 
 ---
 
-## Unreleased
+## [1.0.65] - 2026-12-27
 
 ### Added
 - Optional foreground Android location permission and a one-shot GPS guide
