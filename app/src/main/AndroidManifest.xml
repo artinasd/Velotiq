@@ -50,5 +50,25 @@
             <intent-filter><action android:name="android.net.VpnService"/></intent-filter>
             <meta-data android:name="android.net.VpnService.SUPPORTS_ALWAYS_ON" android:value="false"/>
         </service>
+        <!-- Quick Settings tile (Android 7+): connect/disconnect the
+             selected config without opening the app. -->
+        <service android:name=".VeloceTileService" android:exported="true"
+            android:label="@string/tile_label" android:icon="@drawable/status"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE"/>
+            </intent-filter>
+            <meta-data android:name="android.service.quicksettings.ACTIVE_TILE" android:value="true"/>
+        </service>
+        <!-- Home-screen widget: status + selected server, tap toggles. -->
+        <receiver android:name=".VeloceWidget" android:exported="false"
+            android:label="@string/tile_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
+                <action android:name="com.pira.veloce.WIDGET_TOGGLE"/>
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider"
+                android:resource="@xml/widget_veloce_info"/>
+        </receiver>
     </application>
 </manifest>

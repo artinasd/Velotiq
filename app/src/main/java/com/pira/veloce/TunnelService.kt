@@ -100,12 +100,14 @@ object Tunnel {
         if (live.value.phase != Phase.OFF) return
         ExitLocations.clearLookup()
         live.value = Session(Phase.STARTING)
+        QuickToggle.refresh(c)
         val i = Intent(c, TunnelService::class.java).setAction(CONNECT)
         runCatching {
             if (Build.VERSION.SDK_INT >= 26) c.startForegroundService(i) else c.startService(i)
         }.onFailure {
             TunnelLogs.event("error", "Android could not start the VPN service.")
             live.value = Session(problem = "Android could not start the VPN service.")
+            QuickToggle.refresh(c)
         }
     }
 
@@ -243,6 +245,7 @@ class TunnelService : VpnService(), CorePlatform {
         ExitLocations.clearLookup()
         AetherRuntime.resetConnectCancel()
         Tunnel.live.value = Session(Phase.STARTING)
+        QuickToggle.refresh(this)
         // Android requires the foreground promotion promptly, before any
         // Keystore, profile parsing, native loading or connectivity waits.
         try {
@@ -310,6 +313,7 @@ class TunnelService : VpnService(), CorePlatform {
                 var upstreamPort: Int? = null
                 fun startChild(bindPort: Int? = null): Int {
                     Tunnel.live.value = Session(Phase.STARTING, id = selected.id)
+                    QuickToggle.refresh(this)
                     notifyState(
                         if (plan.child == ChainChild.PSIPHON ||
                             plan.child == ChainChild.PSIPHON_AETHER
@@ -482,6 +486,7 @@ class TunnelService : VpnService(), CorePlatform {
                     if (ending || destroyed || token != attempt) return@execute
                     connecting = false
                     Tunnel.live.value = connected
+                    QuickToggle.refresh(this)
                 }
                 GpsSpoofing.requestRefresh()
                 TunnelLogs.event("info", "Tunnel ready")
@@ -529,6 +534,7 @@ class TunnelService : VpnService(), CorePlatform {
         ending = true
         ExitLocations.clearLookup()
         Tunnel.live.value = Session(Phase.STOPPING)
+        QuickToggle.refresh(this)
         GpsSpoofing.requestRefresh()
         // All native teardown is performed on the same executor as startup.
         worker.execute {
@@ -557,6 +563,7 @@ class TunnelService : VpnService(), CorePlatform {
                             stopForeground(true)
                             foreground = false
                             Tunnel.live.value = Session(problem = if (cancelled) null else problem)
+                            QuickToggle.refresh(this)
                             // onDestroy shuts the worker down; a pending new CONNECT
                             // can still be handled on this service before destruction.
                             if (!destroyed) stopSelfResult(startId)

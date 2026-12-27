@@ -16,6 +16,18 @@ Versions follow [Semantic Versioning](https://semver.org).
 
 ## [1.0.68] - 2026-12-28
 
+### Added
+- **Quick Settings tile and home-screen widget**: both show the
+  connection state and the selected server, and a tap connects or
+  disconnects that config without opening the app — the same rule
+  as the Home power button. When a screen has to come first (no
+  config selected, OpenVPN credentials to enter, a plain-link
+  warning, or the one-time VPN permission) the tap opens Veloce
+  instead, so no prompt or warning is skipped. Add the tile from
+  the Quick Settings edit screen and the widget from the
+  home-screen widget picker; both follow the app language and
+  update on every connect/disconnect.
+
 ### Fixed
 - **App selection takes less room**: the clipboard Export/Import
   card is compact (smaller padding, icon, text and buttons, with
