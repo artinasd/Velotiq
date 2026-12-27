@@ -26,13 +26,16 @@
 
 ## Highlights
 
-| Highlight | Details |
-| --- | --- |
-| **4 embedded cores** | Hiddify (x-ray, sing-box) v6.2.1 · Aether (WARP) v2.5.0 · Psiphon v2.0.44 · Tor 0.4.9.18 — no separate core installation |
-| **Universal chaining** | Any config can run after or before any other saved config, including Aether, Psiphon and Tor profiles |
-| **Real-delay testing** | True delay measured through the proxy, up to 32 servers tested at once in parallel |
-| **Smart routing** | Region routing with bundled geoip/geosite rule sets, custom rules and per-app proxy |
-| **7 languages** | Full interface localization, including right-to-left support for Persian and Arabic |
+- **4 embedded cores** — Hiddify (x-ray, sing-box), Aether (WARP),
+  Psiphon and Tor, with no separate core installation
+- **Universal chaining** — any config can run after or before any
+  other saved config, including Aether, Psiphon and Tor profiles
+- **Real-delay testing** — true delay measured through the proxy,
+  up to 32 servers tested at once in parallel
+- **Smart routing** — region routing with bundled geoip/geosite
+  rule sets, custom rules and per-app proxy
+- **7 languages** — full interface localization, including
+  right-to-left support for Persian and Arabic
 
 ## Screenshots
 
@@ -170,12 +173,10 @@ see `.github/workflows/android.yml`.
 
 ## Tech stack
 
-| Layer | Technology |
-| --- | --- |
-| UI | Kotlin · Jetpack Compose · Material 3 |
-| Cores | Hiddify (x-ray, sing-box) Core v6.2.1 (proxy, incl. Xray transports) · Aether Core v2.5.0 (Cloudflare WARP) · Psiphon Core v2.0.44 · Tor Core v0.4.9.18 |
-| Networking | OkHttp · coroutines |
-| Build | Gradle · GitHub Actions |
+- **UI** — Kotlin · Jetpack Compose · Material 3
+- **Cores** — Hiddify (x-ray, sing-box) · Aether (WARP) · Psiphon · Tor
+- **Networking** — OkHttp · coroutines
+- **Build** — Gradle · GitHub Actions
 
 ## Developer
 

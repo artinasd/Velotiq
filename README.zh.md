@@ -26,13 +26,14 @@
 
 ## 亮点
 
-| 亮点 | 说明 |
-| --- | --- |
-| **4 个内置内核** | Hiddify (x-ray, sing-box) v6.2.1 · Aether (WARP) v2.5.0 · Psiphon v2.0.44 · Tor 0.4.9.18 —— 无需单独安装内核 |
-| **通用链式连接** | 任意配置都可位于其他已保存配置之后或之前，包括 Aether、Psiphon 和 Tor 配置 |
-| **真实延迟测试** | 通过代理测量真实延迟，最多同时并行测试 32 台服务器 |
-| **智能路由** | 区域路由，内置 geoip/geosite 规则集，支持自定义规则和按应用代理 |
-| **7 种语言** | 界面完整本地化，波斯语和阿拉伯语支持从右到左布局 |
+- **4 个内置核心** — Hiddify (x-ray, sing-box)、Aether (WARP)、
+  Psiphon 和 Tor，无需单独安装核心
+- **通用链式连接** — 任何配置都可位于其他已保存配置之后或之前，
+  包括 Aether、Psiphon 和 Tor 配置
+- **真实延迟测试** — 通过代理测量真实延迟，最多同时并行测试 32 台服务器
+- **智能路由** — 带内置 geoip/geosite 规则集的区域路由、
+  自定义规则和分应用代理
+- **7 种语言** — 完整界面本地化，包括波斯语和阿拉伯语的从右到左支持
 
 ## 截图
 
@@ -164,12 +165,10 @@ armeabi-v7a / x86_64），运行 Kotlin 测试，并构建 APK。
 
 ## 技术栈
 
-| 层 | 技术 |
-| --- | --- |
-| 界面 | Kotlin · Jetpack Compose · Material 3 |
-| 内核 | Hiddify (x-ray, sing-box) Core v6.2.1（代理，含 Xray 传输）· Aether Core v2.5.0（Cloudflare WARP）· Psiphon Core v2.0.44 · Tor Core v0.4.9.18 |
-| 网络 | OkHttp · coroutines |
-| 构建 | Gradle · GitHub Actions |
+- **界面** — Kotlin · Jetpack Compose · Material 3
+- **核心** — Hiddify (x-ray, sing-box) · Aether (WARP) · Psiphon · Tor
+- **网络** — OkHttp · coroutines
+- **构建** — Gradle · GitHub Actions
 
 ## 开发者
 
