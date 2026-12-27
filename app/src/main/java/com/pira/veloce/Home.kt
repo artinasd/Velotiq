@@ -261,8 +261,8 @@ fun Home(
                     Row(
                         Modifier.shadow(8.dp, RoundedCornerShape(999.dp), clip = false)
                             .clip(RoundedCornerShape(999.dp))
-                            .background(Panel)
-                            .border(1.dp, tint.copy(.35f), RoundedCornerShape(999.dp))
+                            .background(panelBlend(tint, .12f))
+                            .border(1.dp, tint.copy(.45f), RoundedCornerShape(999.dp))
                             .clickable(
                                 enabled = !busy && ping?.busy != true,
                                 role = Role.Button,

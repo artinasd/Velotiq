@@ -983,8 +983,8 @@ fun Servers(
                             onClick = { vm.measure(listOf(n)) },
                             modifier =
                                 Modifier.clip(RoundedCornerShape(999.dp))
-                                    .background(tint.copy(.10f))
-                                    .border(1.dp, tint.copy(.30f), RoundedCornerShape(999.dp)),
+                                    .background(panelBlend(tint, .10f))
+                                    .border(1.dp, tint.copy(.35f), RoundedCornerShape(999.dp)),
                         ) {
                             Text(
                                 ms?.label?.let { trMessage(LocalLang.current, it) }
