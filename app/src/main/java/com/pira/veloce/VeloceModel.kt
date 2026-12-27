@@ -251,13 +251,28 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
                         Vault.write(app, fixed)
                         fixed to info
                     }
+                /*
+                 * Only a change to the delay test itself (URL,
+                 * warm/cold, timeout, test type) invalidates the
+                 * measured pings. Clearing them for every policy
+                 * change wiped the Home ping on a theme, accent
+                 * or language change while homePingKey still
+                 * marked this session as measured, so Home sat
+                 * on "Testing…" until the ping was tapped by
+                 * hand. When the delay settings do change, forget
+                 * the measured session too, so the connected
+                 * config is measured again by itself.
+                 */
+                val delayChanged =
+                    !old.profile.policy.delayConfigEquals(p.policy)
+                if (delayChanged) homePingKey = ""
                 state.update {
                     it.copy(
                         profile = p,
                         busy = false,
                         message = note,
                         ping =
-                            if (p.policy != old.profile.policy) emptyMap()
+                            if (delayChanged) emptyMap()
                             else p.nodes.mapTo(HashSet()) { node -> node.id }.let { ids ->
                                 it.ping.filterKeys { id -> id in ids }
                             },

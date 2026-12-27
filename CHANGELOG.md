@@ -14,6 +14,32 @@ Versions follow [Semantic Versioning](https://semver.org).
 
 ---
 
+## [1.0.69] - 2026-12-28
+
+### Fixed
+- **Quick Settings tile colour follows the connection**: the tile
+  now observes the live session while the panel is open and a
+  disconnect is published the moment it is tapped, so the tile
+  turns inactive (grey) right away instead of staying painted
+  active (white) until the panel was reopened. Connecting paints
+  it active the same way.
+- **Home-screen widget loads**: the widget layout used a `Space`
+  spacer, which RemoteViews cannot inflate in the launcher, so
+  the picker preview and the placed widget both showed
+  "Couldn't add widget". The layout now uses only
+  RemoteViews-supported views, and the power icon turns dark on
+  the mint circle while connected.
+- **Home ping survives theme and language changes**: changing
+  the theme, accent colour or language while connected wiped the
+  measured ping and left Home on "Testing…" until the ping was
+  tapped by hand. Only changing the delay test itself (URL,
+  warm/cold, timeout, test type) clears the pings now, and then
+  the connected config is measured again by itself.
+- **Paste configuration box shrinks back**: the multiline paste
+  field follows its content, growing as lines are pasted and
+  shrinking back to one line when the text is deleted, instead
+  of staying four lines tall while empty.
+
 ## [1.0.68] - 2026-12-28
 
 ### Added

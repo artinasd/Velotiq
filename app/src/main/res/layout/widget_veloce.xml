@@ -17,17 +17,14 @@
             android:contentDescription="Veloce"
             android:src="@drawable/status" />
         <TextView
-            android:layout_width="wrap_content"
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_marginStart="7dp"
+            android:layout_weight="1"
             android:text="Veloce"
             android:textColor="#F5F7FF"
             android:textSize="15sp"
             android:textStyle="bold" />
-        <Space
-            android:layout_width="0dp"
-            android:layout_height="1dp"
-            android:layout_weight="1" />
         <ImageView
             android:id="@+id/widget_power"
             android:layout_width="34dp"
@@ -37,10 +34,14 @@
             android:padding="8dp"
             android:src="@drawable/power" />
     </LinearLayout>
-    <Space
-        android:layout_width="1dp"
+    <!-- An empty LinearLayout is the spacer: Space is not a
+         RemoteViews-supported view, and inflating it in the
+         launcher failed with "Couldn't add widget". -->
+    <LinearLayout
+        android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_weight="1" />
+        android:layout_weight="1"
+        android:orientation="vertical" />
     <TextView
         android:id="@+id/widget_status"
         android:layout_width="match_parent"

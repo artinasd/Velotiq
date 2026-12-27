@@ -23,6 +23,12 @@ import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import android.widget.RemoteViews
 import androidx.annotation.RequiresApi
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 /** Shared toggle + state for the tile and the widget. */
 object QuickToggle {
@@ -100,9 +106,35 @@ object QuickToggle {
 /** Quick Settings tile: tap to connect/disconnect the selection. */
 @RequiresApi(24)
 class VeloceTileService : TileService() {
+    /*
+     * While the Quick Settings panel is open this tile is already
+     * listening, so requestListeningState() is a no-op and
+     * onStartListening() is not called again when the phase
+     * changes. Without observing the live session here, tapping
+     * the tile to disconnect left it painted active (the white
+     * circle on Samsung) until the panel was reopened, because
+     * the only update ran before the service had stopped.
+     */
+    private var scope: CoroutineScope? = null
+    private var watch: Job? = null
+
     override fun onStartListening() {
         super.onStartListening()
         update()
+        val s = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+        scope = s
+        watch =
+            s.launch {
+                Tunnel.live.collect { update() }
+            }
+    }
+
+    override fun onStopListening() {
+        watch?.cancel()
+        watch = null
+        scope?.cancel()
+        scope = null
+        super.onStopListening()
     }
 
     override fun onClick() {
@@ -194,6 +226,10 @@ class VeloceWidget : AppWidgetProvider() {
                 R.id.widget_power,
                 "setBackgroundResource",
                 if (on) R.drawable.widget_power_on else R.drawable.widget_power_off,
+            )
+            views.setImageViewResource(
+                R.id.widget_power,
+                if (on) R.drawable.power_dark else R.drawable.power,
             )
             views.setTextViewText(R.id.widget_status, QuickToggle.status(c))
             views.setTextViewText(R.id.widget_server, server)

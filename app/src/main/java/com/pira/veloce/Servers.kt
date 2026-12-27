@@ -480,7 +480,17 @@ fun ImportDialog(
                         )
                     },
                     singleLine = mode == 0,
-                    minLines = if (mode == 1) 4 else 1,
+                    /*
+                     * The paste box follows its content: it grows
+                     * as lines are pasted and shrinks back to one
+                     * line when the text is deleted. A fixed
+                     * minLines = 4 kept the empty box four lines
+                     * tall forever after a multiline paste.
+                     */
+                    minLines =
+                        if (mode == 1)
+                            (value.count { it == '\n' } + 1).coerceIn(1, 4)
+                        else 1,
                     maxLines = if (mode == 1) 7 else 1,
                     keyboardOptions =
                         KeyboardOptions(

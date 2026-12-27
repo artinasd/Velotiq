@@ -113,10 +113,28 @@ object Tunnel {
 
     @Synchronized
     fun stop(c: Context) {
-        if (live.value.phase == Phase.OFF) return
+        val previous = live.value
+        if (previous.phase == Phase.OFF || previous.phase == Phase.STOPPING) return
         ExitLocations.clearLookup()
+        /*
+         * Publish STOPPING before asking the service to stop, so
+         * every surface that reads the phase right after the tap
+         * (the Quick Settings tile, the home widget, Home itself)
+         * already shows the disconnect instead of the stale ON
+         * state. The service publishes the same phase again in
+         * finishSession() and then OFF when teardown completes.
+         */
+        live.value =
+            previous.copy(phase = Phase.STOPPING, exit = null)
+        QuickToggle.refresh(c)
         runCatching { c.startService(Intent(c, TunnelService::class.java).setAction(STOP)) }
-            .onFailure { TunnelLogs.event("error", "Android rejected the disconnect request.") }
+            .onFailure {
+                TunnelLogs.event("error", "Android rejected the disconnect request.")
+                if (live.value.phase == Phase.STOPPING) {
+                    live.value = previous
+                    QuickToggle.refresh(c)
+                }
+            }
     }
 
     // Reconnect on the existing foreground service, without racing stopSelf/onDestroy.
