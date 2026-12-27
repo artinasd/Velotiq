@@ -16,23 +16,32 @@ Managed devices or restricted OS builds may not permit mock locations.
 - An explicit locally saved opt-in is required. Profile imports and exports
   cannot silently enable GPS spoofing; resetting Settings or Routing turns it off.
 - The guide checks the Android mock-location app op and the system Location
-  switch on return and every second while the page is visible.
+  switch on return and twice per second while the page is visible.
 - **Setup successful** means Android reports the required settings. It is not
   a claim of active spoofing. Connect in VPN mode, not local Proxy mode.
 - The existing exit lookup (through the active connection's mixed inbound) now
   reads and validates the latitude and longitude returned by the public IP
   geolocation services. It prefers a coordinate-bearing response and preserves
   the existing city/country display when coordinates are unavailable.
-- The existing VPN foreground service publishes a new mock location once per
-  second using Android's framework GPS and network test providers. **Active**
-  is shown only after both accept a fix for the exact current connection.
+- The existing VPN foreground service publishes a new mock location about
+  twice per second using Android's framework GPS, network and fused test
+  providers and, on devices with Google Play Services, the Google Fused
+  Location Provider's global mock mode. Google enable/fix/disable operations
+  are serialized and coalesced so callbacks cannot land out of order.
+  **Active** is shown only after the core GPS/network providers accept a fix
+  for the exact current connection and no source is still unconfirmed;
+  **Synchronizing** means Google has not confirmed yet, and **Active with a
+  warning** means a fused source failed while the healthy providers stayed
+  installed. Devices without Google Play Services keep framework support.
   The approximate IP-derived point is marked with 5 km accuracy, not a real GPS
   measurement. There are no additional location-specific network requests.
 - A disconnected tunnel, server/connection change, proxy mode, missing
   coordinates, Location off, rejected injection or disabled toggle stops
   supplying old mock fixes and attempts to remove Veloce's test providers.
   Provider ownership markers are saved locally for recovery after an interrupted
-  process. If removal cannot be confirmed, the UI explicitly reports it.
+  process. While an asynchronous Google removal is still pending the UI
+  reports **Restoring**; if removal cannot be confirmed, it explicitly
+  reports that instead.
 - Turning off GPS Spoofing does not disconnect the VPN. The system mock-app
   selection itself is controlled by Android and cannot be changed by Veloce.
   To fully clean up: turn the feature off, select None in Developer options,
@@ -81,32 +90,10 @@ restoration. Menu names and paths vary by firmware, system language and region.
    ColorOS/OxygenOS, Funtouch/OriginOS, and both light/dark and RTL layouts.
 
 Unit tests exercise coordinate validation, parsers, consent gates, lifecycle,
-provider rollback, stale target cleanup and translation coverage. A physical
+partial-failure isolation, pending Google synchronization/restoration, stale target cleanup and translation coverage. A physical
 device/emulator is required to validate the actual Android provider behavior.
 
 References:
 - https://developer.android.com/studio/debug/dev-options
 - https://developer.android.com/reference/android/location/LocationManager
 - https://www.samsung.com/uk/support/mobile-devices/how-do-i-turn-on-the-developer-options-menu-on-my-samsung-galaxy-device/
-
-## Source delivery validation
-
-Base repository: `frank-vpl/Veloce`, main commit
-`fe3b2a4f151ac5e7d5ceeb52a92bf2a0dd15bc06`.
-
-- PASS: 16 JVM tests in `GpsMockEngineTest` and `ExitLocationTest`, using
-  Kotlin 2.2.10 and JUnit 4.13.2 in an isolated harness (Android-bound
-  session/service callbacks shimmed, production state engine, translations,
-  coordinate parsing and lookup code compiled).
-- PASS: isolated compilation of the new GPS guide and Android backend with
-  Kotlin/Compose compiler 2.2.10, the project's Compose BOM versions and
-  official Android API 35 class stubs, with the existing app UI primitives
-  and tunnel-state owner represented by compile-only signature shims.
-- PASS: all 54 guide string keys in all seven app languages, navigation,
-  default-off setting, mock-location-only manifest and whitespace checks.
-
-The full Gradle build (SDK 37, native cores and APK packaging) and real
-device/emulator acceptance tests were **not run** in the delivery environment.
-The ZIP contains the full upstream source tree and changes, not a prebuilt
-APK or downloaded native cores. Build on a configured Android SDK machine or
-using the repository's existing GitHub Actions workflow. See [Building](Building.md).

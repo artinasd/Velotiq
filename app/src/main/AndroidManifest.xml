@@ -15,6 +15,8 @@
     <uses-feature android:name="android.hardware.camera" android:required="false"/>
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false"/>
     <queries>
+        <!-- Check for Google Play services without requesting a real location. -->
+        <package android:name="com.google.android.gms"/>
         <intent>
             <action android:name="android.intent.action.MAIN"/>
             <category android:name="android.intent.category.LAUNCHER"/>

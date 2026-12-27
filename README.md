@@ -41,7 +41,7 @@ with bundled geoip/geosite rule sets.
 
 ## Features
 
-- **GPS Spoofing (Android)** — Settings → GPS Spoofing, off by default. A seven-language setup guide checks Android mock-location selection and uses approximate VPN exit coordinates for GPS/network test providers while connected; restores on disable/disconnect. Mock locations are detectable and not hardware GPS spoofing. [Setup and limitations](docs/GPS-Spoofing.md).
+- **GPS Spoofing (Android)** — Settings → GPS Spoofing, off by default. A seven-language setup guide checks Android mock-location selection and uses approximate VPN exit coordinates for GPS/network and supported Android/Google fused providers while connected; restores on disable/disconnect. Mock locations are detectable and not hardware GPS spoofing. [Setup and limitations](docs/GPS-Spoofing.md).
 
 - **Embedded Hiddify (x-ray, sing-box) core v6.2.1 and Aether core v2.5.0** — both cores ship inside the APK as native libraries, downloaded and SHA-256-verified at build time
 - **Aether WARP profiles** — Add servers → Aether: connect through Cloudflare WARP with no server or config file; the bundled [Aether core](https://github.com/CluvexStudio/Aether) v2.5.0 (AGPL-3.0) registers a free identity and scans for a gateway (MASQUE / WireGuard / Gool / Gool classic / MASQUE-in-MASQUE), editable any time from the pencil on its server row. Not available on 32-bit x86, which has no upstream Aether binary

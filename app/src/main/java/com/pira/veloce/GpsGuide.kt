@@ -64,7 +64,7 @@ private fun monitorGps() {
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (isActive) {
                 GpsSpoofing.refresh()
-                delay(1_000L)
+                delay(500L)
             }
         }
     }
@@ -77,13 +77,16 @@ private fun statusKey(status: GpsStatus): String = when (status) {
     GpsStatus.READY -> "ready"
     GpsStatus.PROXY_ONLY -> "proxy"
     GpsStatus.WAITING_EXIT -> "waiting"
+    GpsStatus.SYNCING -> "syncing"
     GpsStatus.ACTIVE -> "active"
+    GpsStatus.DEGRADED -> "degraded"
+    GpsStatus.RESTORING -> "restoring"
     GpsStatus.ERROR -> "error"
     GpsStatus.CLEANUP_REQUIRED -> "cleanup"
 }
 
 private fun setupComplete(status: GpsStatus) =
-    status in setOf(GpsStatus.READY, GpsStatus.WAITING_EXIT, GpsStatus.ACTIVE, GpsStatus.PROXY_ONLY)
+    status in setOf(GpsStatus.READY, GpsStatus.WAITING_EXIT, GpsStatus.ACTIVE, GpsStatus.DEGRADED, GpsStatus.PROXY_ONLY)
 
 /** The toggle in Settings. Explicit enable opens the full-screen setup page. */
 @Composable
@@ -100,7 +103,7 @@ internal fun GpsSettingsCard(openGuide: () -> Unit) {
             HorizontalDivider(color = Line)
             Text(
                 g(statusKey(state.status)),
-                color = if (state.status == GpsStatus.ACTIVE) tint else Mist,
+                color = if (state.status == GpsStatus.ACTIVE || state.status == GpsStatus.DEGRADED) tint else Mist,
                 fontSize = 13.sp,
                 lineHeight = 19.sp,
             )

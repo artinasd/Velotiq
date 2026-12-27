@@ -7,7 +7,7 @@ track you.
 
 - Your profiles, subscriptions, server links and settings are stored only
   on your device, in an encrypted vault.
-- GPS Spoofing opt-in and test-provider recovery markers stay in separate local device settings. They are never imported with profiles.
+- GPS Spoofing opt-in and framework/Google mock-mode recovery markers stay in separate local device settings. They are never imported with profiles.
 - Nothing is uploaded to the developer. There is no account, no telemetry,
   no crash reporting and no advertising SDK.
 
@@ -23,6 +23,11 @@ track you.
   China, Russia, Afghanistan, Indonesia, Turkey, Brazil, Other) use your
   system DNS directly when region routing is enabled.
 - The existing VPN-exit IP geolocation lookup contacts ipwho.is and freeipapi.com through the active connection. GPS Spoofing uses the approximate coordinates returned by these services; it does not read or send the phone’s real location.
+- On devices with Google Play Services, the optional GPS Spoofing feature
+  also uses the local Google Fused Location mock API. Veloce sends only the
+  synthetic exit coordinates and does not request or read the real position.
+  Google Play Services remains a separate device service governed by Google's
+  own terms and privacy practices.
 - The app checks GitHub for new releases only when you use the update
   check.
 

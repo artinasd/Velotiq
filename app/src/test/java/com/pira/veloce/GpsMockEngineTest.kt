@@ -13,10 +13,14 @@ class GpsMockEngineTest {
         var failInstall: String? = null
         var failInject: String? = null
         var failRemove: String? = null
+        var pendingRemove: String? = null
+        var pendingInject: String? = null
+        var unavailable: String? = null
         val providers = linkedSetOf<String>()
         val operations = mutableListOf<String>()
         val fixes = mutableMapOf<String, GpsCoordinates>()
         override fun allowed() = permission
+        override fun available(provider: String) = provider != unavailable
         override fun locationEnabled() = locationOn
         override fun owned() = providers.toSet()
         override fun install(provider: String) {
@@ -26,15 +30,17 @@ class GpsMockEngineTest {
         }
         override fun inject(provider: String, coordinates: GpsCoordinates) {
             operations += "inject:$provider"
+            if (provider == pendingInject) throw GpsPendingException()
             check(permission && provider in providers && provider != failInject)
             fixes[provider] = coordinates
         }
-        override fun remove(provider: String): Boolean {
+        override fun remove(provider: String): GpsRemoveResult {
             operations += "remove:$provider"
-            if (!permission || provider == failRemove) return false
+            if (provider == pendingRemove) return GpsRemoveResult.PENDING
+            if (!permission || provider == failRemove) return GpsRemoveResult.FAILED
             providers.remove(provider)
             fixes.remove(provider)
-            return true
+            return GpsRemoveResult.REMOVED
         }
     }
 
@@ -70,15 +76,59 @@ class GpsMockEngineTest {
         assertTrue(backend.operations.isEmpty())
     }
 
-    @Test fun activeRequiresBothProvidersAndRefreshesWithoutReinstalling() {
+    @Test fun activeRequiresCoreProvidersAndRefreshesWithoutReinstalling() {
         val backend = Backend()
         val engine = GpsMockEngine(backend)
         assertEquals(GpsStatus.ACTIVE, engine.update(true, GpsConnection.VPN, target))
-        assertEquals(setOf("gps", "network"), backend.providers)
-        assertEquals(mapOf("gps" to point, "network" to point), backend.fixes)
+        assertEquals(setOf("gps", "network", "fused", "google"), backend.providers)
+        assertEquals(setOf("gps", "network", "fused", "google"), backend.fixes.keys)
         backend.operations.clear()
         assertEquals(GpsStatus.ACTIVE, engine.update(true, GpsConnection.VPN, target))
-        assertEquals(listOf("inject:gps", "inject:network"), backend.operations)
+        assertEquals(listOf("inject:gps", "inject:network", "inject:fused", "inject:google"),
+            backend.operations)
+    }
+
+    @Test fun optionalFailureKeepsHealthyProvidersAndReportsDegraded() {
+        val backend = Backend()
+        val engine = GpsMockEngine(backend)
+        backend.failInstall = "fused"
+        assertEquals(GpsStatus.DEGRADED, engine.update(true, GpsConnection.VPN, target))
+        assertEquals(setOf("gps", "network", "google"), backend.providers)
+        // No rollback: healthy fixes stay, and the failed source is retried later.
+        assertEquals(point, backend.fixes["gps"])
+        backend.failInstall = null
+        repeat(10) { engine.update(true, GpsConnection.VPN, target) }
+        assertEquals(GpsStatus.ACTIVE, engine.update(true, GpsConnection.VPN, target))
+        assertTrue("fused" in backend.providers)
+    }
+
+    @Test fun pendingGoogleFixReportsSyncingNotActive() {
+        val backend = Backend()
+        val engine = GpsMockEngine(backend)
+        backend.pendingInject = "google"
+        assertEquals(GpsStatus.SYNCING, engine.update(true, GpsConnection.VPN, target))
+        assertEquals(point, backend.fixes["gps"])
+        backend.pendingInject = null
+        assertEquals(GpsStatus.ACTIVE, engine.update(true, GpsConnection.VPN, target))
+    }
+
+    @Test fun unavailableGoogleStillActivatesFrameworkProviders() {
+        val backend = Backend()
+        val engine = GpsMockEngine(backend)
+        backend.unavailable = "google"
+        assertEquals(GpsStatus.ACTIVE, engine.update(true, GpsConnection.VPN, target))
+        assertEquals(setOf("gps", "network", "fused"), backend.providers)
+    }
+
+    @Test fun pendingRemovalReportsRestoring() {
+        val backend = Backend()
+        val engine = GpsMockEngine(backend)
+        engine.update(true, GpsConnection.VPN, target)
+        backend.pendingRemove = "google"
+        assertEquals(GpsStatus.RESTORING, engine.update(false, GpsConnection.VPN, target))
+        backend.pendingRemove = null
+        assertEquals(GpsStatus.OFF, engine.update(false, GpsConnection.VPN, target))
+        assertTrue(backend.providers.isEmpty())
     }
 
     @Test fun disconnectAndDisableRemoveBothProviders() {
@@ -104,22 +154,24 @@ class GpsMockEngineTest {
         val changed = GpsTarget(ExitConnectionKey("node-2", 2_000),
             checkNotNull(GpsCoordinates.from(35.68, 139.69)))
         assertEquals(GpsStatus.ACTIVE, engine.update(true, GpsConnection.VPN, changed))
-        assertEquals(listOf("remove:gps", "remove:network", "install:gps", "install:network",
-            "inject:gps", "inject:network"), backend.operations)
+        assertEquals(listOf("inject:gps", "inject:network", "inject:fused", "inject:google"),
+            backend.operations)
         assertEquals(changed.coordinates, backend.fixes["gps"])
     }
 
-    @Test fun failureNeverShowsActiveAndRollsBackPartialInstallOrFix() {
+    @Test fun requiredFailureNeverShowsActiveButKeepsHealthyProviders() {
         val backend = Backend()
         val engine = GpsMockEngine(backend)
         backend.failInstall = "network"
         assertEquals(GpsStatus.ERROR, engine.update(true, GpsConnection.VPN, target))
-        assertTrue(backend.providers.isEmpty())
+        assertEquals(setOf("gps", "fused", "google"), backend.providers)
         backend.failInstall = null
+        assertEquals(GpsStatus.ACTIVE, engine.update(true, GpsConnection.VPN, target))
         backend.failInject = "network"
         assertEquals(GpsStatus.ERROR, engine.update(true, GpsConnection.VPN, target))
-        assertTrue(backend.providers.isEmpty())
-        assertTrue(backend.fixes.isEmpty())
+        assertEquals(point, backend.fixes["gps"])
+        backend.failInject = null
+        assertEquals(GpsStatus.ACTIVE, engine.update(true, GpsConnection.VPN, target))
     }
 
     @Test fun revocationAndFailedCleanupRemainVisibleUntilRestored() {

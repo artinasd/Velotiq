@@ -36,7 +36,7 @@ Veloce 是一款原生 Android VPN 客户端，使用 Kotlin 和 Jetpack Compose
 
 ## 功能
 
-- **GPS 位置模拟（Android）** — 设置 › GPS 位置模拟，默认关闭。提供七种语言的设置指南并检查模拟位置权限；连接 VPN 后使用近似出口坐标模拟 GPS/网络位置，断开或关闭后恢复。模拟位置可被检测。[设置和限制](docs/GPS-Spoofing.md)。
+- **GPS 位置模拟（Android）** — 设置 › GPS 位置模拟，默认关闭。提供七种语言的设置指南并检查模拟位置权限；连接 VPN 后使用近似出口坐标模拟 GPS、网络及受支持的 Android/Google 融合位置，断开或关闭后恢复。模拟位置可被检测。[设置和限制](docs/GPS-Spoofing.md)。
 
 - **内置 Hiddify (x-ray, sing-box) 内核 v6.2.1 和 Aether 内核 v2.5.0** — 两个内核都以原生库形式包含在 APK 中，构建时下载并校验 SHA-256
 - **Aether WARP 配置** — 添加服务器 → Aether：无需服务器或配置文件即可通过 Cloudflare WARP 连接；内置 [Aether](https://github.com/CluvexStudio/Aether) 内核 v2.5.0（AGPL-3.0）会注册免费身份并扫描网关（MASQUE / WireGuard / Gool / Gool classic / MASQUE-in-MASQUE），可随时通过服务器行上的铅笔图标编辑。32 位 x86 无上游 Aether 二进制文件，因此不支持

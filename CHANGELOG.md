@@ -16,6 +16,18 @@ Versions follow [Semantic Versioning](https://semver.org).
 
 ---
 
+## [1.0.64] - 2026-12-27
+
+### Fixed
+- **GPS Spoofing location stability:** synchronize both the exposed Android
+  framework fused provider and the Google Play Services Fused Location
+  Provider (global mock mode) with the VPN exit. Keep healthy mock providers
+  installed when a single source fails, refresh about twice per second, and
+  serialize Google mock enable/fix/disable callbacks. The guide reports
+  synchronization, errors and pending restoration instead of prematurely
+  claiming Active. Devices without Google Play Services retain Android
+  framework support.
+
 ## [1.0.63] - 2026-12-27
 
 ### Added
