@@ -14,6 +14,35 @@ Versions follow [Semantic Versioning](https://semver.org).
 
 ---
 
+## [1.0.67] - 2026-12-28
+
+### Added
+- **Per-app proxy Export/Import from clipboard** (issue #4): the
+  App selection screen copies the current mode and selected apps to
+  the clipboard and restores them from it, for backups and moving
+  the list between phones. The format matches v2rayNG and the other
+  V2Ray clients (bypass flag line, then one package per line), so
+  lists move between clients in both directions; import also accepts
+  a plain package list, comma/semicolon separators and a JSON array,
+  and drops duplicates and non-package text. Import replaces the
+  on-screen selection and applies on Save.
+
+### Changed
+- **Refreshed UI across the app**: accent glows behind every screen,
+  gradient cards with soft shadows, a floating bottom navigation
+  with a gradient selected tab, screen titles with an accent bar,
+  section labels with a gradient dot, a status pill and traffic
+  cards on Home, card-style server and app rows with a clearer
+  selected state, pill ping/test buttons, and smoother screen
+  transitions. Dark and light themes, all seven languages and RTL
+  layouts keep their contrast and alignment.
+- **READMEs rewritten** in all four languages (English, Persian,
+  Chinese, Russian) with an official structure: badges, highlights,
+  grouped features, a per-architecture download table and getting
+  started steps and a screenshot gallery (Home in dark/light themes
+  and accent colours, Servers, Routing and the GPS Spoofing guide).
+  Persian README numbers stay in English digits.
+
 ## [1.0.66] - 2026-12-27
 
 ### Fixed

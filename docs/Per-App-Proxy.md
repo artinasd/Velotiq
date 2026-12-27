@@ -28,6 +28,38 @@ selected counter at the top. **Clear** removes the whole selection.
 Apps that were selected but later uninstalled stay listed as
 "Unavailable app" so you can remove them cleanly.
 
+## Export / Import from clipboard
+
+**Export to clipboard** copies the current mode and selection, and
+**Import from clipboard** restores them — for a backup before
+reinstalling, or to move the same list to another phone. Import
+replaces the selection on screen; nothing is stored until you tap
+**Save**.
+
+The clipboard format is the one v2rayNG and the other V2Ray clients
+use, so a list copied there imports into Veloce and the other way
+round:
+
+```text
+true
+com.example.bank
+org.example.browser
+```
+
+The first line is the bypass flag: `true` means the listed apps
+bypass the VPN (Exclude mode), `false` means only the listed apps
+use the VPN (Only mode). One package name follows per line. Veloce's
+All mode exports `all` as the first line instead; other clients skip
+that unknown line and still read the packages.
+
+Import is forgiving: a missing first line keeps the current mode
+(or switches All to Only), packages may be separated by new lines,
+commas, semicolons or spaces, a JSON array of package names works,
+and duplicates or anything that is not a package name are dropped.
+Veloce itself is never imported — it always stays outside the
+tunnel. Apps that are not installed yet stay listed as
+"Unavailable app" and become active once installed.
+
 ## Notes
 
 - Changes apply on the next connection; if you are connected, reconnect

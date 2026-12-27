@@ -21,6 +21,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -159,6 +160,16 @@ fun Home(
             }
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Row(
+                    Modifier.clip(RoundedCornerShape(999.dp))
+                        .background(
+                            if (active) tint.copy(.12f) else Panel.copy(.75f)
+                        )
+                        .border(
+                            1.dp,
+                            if (active) tint.copy(.40f) else Line,
+                            RoundedCornerShape(999.dp),
+                        )
+                        .padding(horizontal = 14.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -183,10 +194,14 @@ fun Home(
                 }
                 Text(
                     clock(duration),
-                    fontSize = 42.sp,
-                    lineHeight = 52.sp,
+                    fontSize = 44.sp,
+                    lineHeight = 54.sp,
                     fontWeight = FontWeight.Light,
                     letterSpacing = 1.sp,
+                    style =
+                        androidx.compose.ui.text.TextStyle(
+                            fontFeatureSettings = "tnum"
+                        ),
                 )
             }
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -244,7 +259,10 @@ fun Home(
                         ping?.label?.let { trMessage(lang, it) }
                             ?: tr(lang, "Testing…")
                     Row(
-                        Modifier.clip(RoundedCornerShape(999.dp))
+                        Modifier.shadow(8.dp, RoundedCornerShape(999.dp), clip = false)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Panel)
+                            .border(1.dp, tint.copy(.35f), RoundedCornerShape(999.dp))
                             .clickable(
                                 enabled = !busy && ping?.busy != true,
                                 role = Role.Button,
@@ -289,28 +307,47 @@ fun Home(
                 verticalArrangement = Arrangement.spacedBy(15.dp),
             ) {
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 6.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Counter(Icons.Outlined.South, "Received", bytes(down), tint)
-                    Box(Modifier.width(1.dp).height(32.dp).background(Line))
-                    Counter(Icons.Outlined.North, "Sent", bytes(up), Violet)
+                    Counter(
+                        Icons.Outlined.South,
+                        "Received",
+                        bytes(down),
+                        tint,
+                        Modifier.weight(1f),
+                    )
+                    Counter(
+                        Icons.Outlined.North,
+                        "Sent",
+                        bytes(up),
+                        Violet,
+                        Modifier.weight(1f),
+                    )
                 }
                 Row(
                     Modifier.fillMaxWidth()
-                        .clip(RoundedCornerShape(24.dp))
+                        .shadow(12.dp, RoundedCornerShape(26.dp), clip = false)
+                        .clip(RoundedCornerShape(26.dp))
                         .background(
                             Brush.linearGradient(if (darkTheme) listOf(Color(0xff1a2032), Color(0xff141626)) else listOf(Color(0xffffffff), Color(0xffe9eef8)))
                         )
-                        .border(1.dp, Line, RoundedCornerShape(24.dp))
+                        .border(1.dp, Line, RoundedCornerShape(26.dp))
                         .clickable { if (p.nodes.isEmpty()) onAdd() else onServers() }
                         .padding(16.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(13.dp),
                 ) {
                     Box(
-                        Modifier.size(45.dp).background(tint.copy(.10f), CircleShape),
+                        Modifier.size(48.dp)
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(tint.copy(.18f), Violet.copy(.14f))
+                                ),
+                                CircleShape,
+                            )
+                            .border(1.dp, tint.copy(.35f), CircleShape),
                         contentAlignment = Alignment.Center,
                     ) {
                         val flag = exit?.flag.orEmpty()
@@ -357,9 +394,12 @@ fun Home(
                 }
                 Row(
                     Modifier.fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
+                        .shadow(8.dp, RoundedCornerShape(20.dp), clip = false)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(Panel)
+                        .border(1.dp, Line, RoundedCornerShape(20.dp))
                         .clickable(onClick = onRouting)
-                        .padding(horizontal = 5.dp, vertical = 4.dp),
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
@@ -573,15 +613,37 @@ private fun Halo(active: Boolean, starting: Boolean, motion: Boolean) {
 }
 
 @Composable
-private fun Counter(icon: ImageVector, label: String, amount: String, col: Color) {
+private fun Counter(
+    icon: ImageVector,
+    label: String,
+    amount: String,
+    col: Color,
+    modifier: Modifier = Modifier,
+) {
     Row(
+        modifier
+            .shadow(8.dp, RoundedCornerShape(20.dp), clip = false)
+            .clip(RoundedCornerShape(20.dp))
+            .background(Panel)
+            .border(1.dp, Line, RoundedCornerShape(20.dp))
+            .padding(horizontal = 16.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(9.dp),
+        horizontalArrangement = Arrangement.spacedBy(11.dp),
     ) {
-        Icon(icon, null, tint = col, modifier = Modifier.size(18.dp))
+        Box(
+            Modifier.size(36.dp).background(col.copy(.13f), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, null, tint = col, modifier = Modifier.size(18.dp))
+        }
         Column {
             Text(tr(LocalLang.current, label), color = Mist, fontSize = 12.sp)
-            Text(amount, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                amount,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.SemiBold,
+                style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"),
+            )
         }
     }
 }

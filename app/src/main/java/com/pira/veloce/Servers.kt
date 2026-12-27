@@ -26,6 +26,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -886,20 +888,47 @@ fun Servers(
                     val ms = if (VpnProfiles.hasNoDelayTest(n)) null else ui.ping[n.id]
                     Row(
                         Modifier.fillMaxWidth()
-                            .clip(RoundedCornerShape(19.dp))
-                            .background(if (chosen) tint.copy(.08f) else Panel)
+                            .shadow(
+                                if (chosen) 10.dp else 4.dp,
+                                RoundedCornerShape(21.dp),
+                                clip = false,
+                            )
+                            .clip(RoundedCornerShape(21.dp))
+                            .background(
+                                if (chosen)
+                                    Brush.horizontalGradient(
+                                        listOf(tint.copy(.16f), Violet.copy(.10f))
+                                    )
+                                else
+                                    Brush.horizontalGradient(listOf(Panel, Panel))
+                            )
                             .border(
                                 1.dp,
                                 if (chosen) tint.copy(.6f) else Line,
-                                RoundedCornerShape(19.dp),
+                                RoundedCornerShape(21.dp),
                             )
                             .clickable { vm.select(n.id, onChosen) }
                             .padding(start = 13.dp, end = 13.dp, top = 10.dp, bottom = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Box(
-                            Modifier.size(10.dp).background(if (chosen) tint else Line, CircleShape)
-                        )
+                            Modifier.size(22.dp)
+                                .background(
+                                    if (chosen) tint.copy(.18f) else Ink.copy(.8f),
+                                    CircleShape,
+                                )
+                                .border(
+                                    1.dp,
+                                    if (chosen) tint.copy(.55f) else Line,
+                                    CircleShape,
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                Modifier.size(8.dp)
+                                    .background(if (chosen) tint else Mist.copy(.6f), CircleShape)
+                            )
+                        }
                         val results =
                             if (ms?.median != null && ms.success > 1) " · " + ms.range else ""
                         TwoLines(
@@ -940,7 +969,13 @@ fun Servers(
                                 )
                             }
                         if (!VpnProfiles.hasNoDelayTest(n))
-                        TextButton(onClick = { vm.measure(listOf(n)) }) {
+                        TextButton(
+                            onClick = { vm.measure(listOf(n)) },
+                            modifier =
+                                Modifier.clip(RoundedCornerShape(999.dp))
+                                    .background(tint.copy(.10f))
+                                    .border(1.dp, tint.copy(.30f), RoundedCornerShape(999.dp)),
+                        ) {
                             Text(
                                 ms?.label?.let { trMessage(LocalLang.current, it) }
                                     ?: tr(LocalLang.current, "Test"),

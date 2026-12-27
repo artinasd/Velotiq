@@ -32,6 +32,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -368,11 +369,36 @@ fun Veloce(vm: VeloceModel) {
                     .background(
                         Brush.verticalGradient(
                             if (darkTheme)
-                                listOf(Color(0xff101426), Ink, Color(0xff0a0c17))
-                            else listOf(Color(0xffeef2fa), Ink, Color(0xffe6ebf5))
+                                listOf(Color(0xff121830), Ink, Color(0xff090b16))
+                            else listOf(Color(0xfff2f5fc), Ink, Color(0xffe3eaf6))
                         )
                     )
             ) {
+                /*
+                 * Soft accent glows behind the content: the chosen
+                 * accent top-start, violet bottom-end. Static
+                 * gradients only, so they cost nothing per frame.
+                 */
+                Box(
+                    Modifier.fillMaxSize()
+                        .background(
+                            Brush.radialGradient(
+                                listOf(accent.copy(if (darkTheme) .16f else .20f), Color.Transparent),
+                                center = androidx.compose.ui.geometry.Offset(0f, 0f),
+                                radius = 900f,
+                            )
+                        )
+                )
+                Box(
+                    Modifier.fillMaxSize()
+                        .background(
+                            Brush.radialGradient(
+                                listOf(Violet.copy(if (darkTheme) .13f else .16f), Color.Transparent),
+                                center = androidx.compose.ui.geometry.Offset(1600f, 2800f),
+                                radius = 1000f,
+                            )
+                        )
+                )
                 if (ui.loading) {
                     CircularProgressIndicator(Modifier.align(Alignment.Center))
                     return@Box
@@ -394,7 +420,10 @@ fun Veloce(vm: VeloceModel) {
                     Box(Modifier.weight(1f).widthIn(max = 680.dp).fillMaxWidth()) {
                         AnimatedContent(
                             targetState = when { showGps -> 6; showLogs -> 5; showApps -> 4; else -> tab },
-                            transitionSpec = { fadeIn() togetherWith fadeOut() },
+                            transitionSpec = {
+                                (fadeIn() + scaleIn(initialScale = .985f)) togetherWith
+                                    (fadeOut() + scaleOut(targetScale = .985f))
+                            },
                             label = "Screen",
                         ) { index ->
                             when (index) {
@@ -632,8 +661,14 @@ private fun Navigation(tab: Int, change: (Int) -> Unit) {
         Modifier.widthIn(max = 540.dp)
             .fillMaxWidth()
             .padding(16.dp, 8.dp)
+            .shadow(18.dp, RoundedCornerShape(28.dp), clip = false)
             .clip(RoundedCornerShape(28.dp))
-            .background(Panel)
+            .background(
+                Brush.verticalGradient(
+                    if (darkTheme) listOf(Color(0xff1b2138), Panel)
+                    else listOf(Color.White, Color(0xffeef2fa))
+                )
+            )
             .border(1.dp, Line, RoundedCornerShape(28.dp))
             .padding(6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -644,7 +679,20 @@ private fun Navigation(tab: Int, change: (Int) -> Unit) {
             Column(
                 Modifier.weight(1f)
                     .clip(RoundedCornerShape(22.dp))
-                    .background(if (selected) tint.copy(alpha = .11f) else Color.Transparent)
+                    .background(
+                        if (selected)
+                            Brush.horizontalGradient(
+                                listOf(tint.copy(alpha = .20f), Violet.copy(alpha = .16f))
+                            )
+                        else Brush.horizontalGradient(
+                            listOf(Color.Transparent, Color.Transparent)
+                        )
+                    )
+                    .then(
+                        if (selected)
+                            Modifier.border(1.dp, tint.copy(alpha = .35f), RoundedCornerShape(22.dp))
+                        else Modifier
+                    )
                     .clickable(role = Role.Tab) { change(index) }
                     .padding(vertical = 9.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -655,7 +703,7 @@ private fun Navigation(tab: Int, change: (Int) -> Unit) {
                     tr(lang, item.first),
                     color = color,
                     fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                     maxLines = 1,
                 )
             }
@@ -667,10 +715,16 @@ private fun Navigation(tab: Int, change: (Int) -> Unit) {
 @Composable
 fun Title(text: String, description: String, trailing: @Composable () -> Unit = {}) {
     Row(
-        Modifier.fillMaxWidth().padding(top = 20.dp, bottom = 18.dp),
+        Modifier.fillMaxWidth().padding(top = 22.dp, bottom = 18.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.weight(1f)) {
+        Box(
+            Modifier.width(5.dp)
+                .height(46.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(Brush.verticalGradient(listOf(tint, Violet)))
+        )
+        Column(Modifier.weight(1f).padding(start = 14.dp)) {
             Text(
                 tr(LocalLang.current, text),
                 fontSize = 30.sp,
@@ -696,10 +750,16 @@ fun CardBox(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -
     Column(
         modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(23.dp))
-            .background(Panel)
-            .border(1.dp, Line, RoundedCornerShape(23.dp))
-            .padding(16.dp),
+            .shadow(10.dp, RoundedCornerShape(26.dp), clip = false)
+            .clip(RoundedCornerShape(26.dp))
+            .background(
+                Brush.verticalGradient(
+                    if (darkTheme) listOf(Color(0xff181d30), Panel)
+                    else listOf(Color.White, Color(0xfff6f8fd))
+                )
+            )
+            .border(1.dp, Line, RoundedCornerShape(26.dp))
+            .padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
         content = content,
     )
@@ -708,14 +768,23 @@ fun CardBox(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -
 /** A small section label above a card or field. */
 @Composable
 fun Label(name: String) {
-    Text(
-        tr(LocalLang.current, name).uppercase(),
-        color = tint,
-        fontSize = 11.sp,
-        fontWeight = FontWeight.Bold,
-        letterSpacing = if (langOf(LocalLang.current).rtl) 0.sp else 1.6.sp,
-        modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
-    )
+    Row(
+        Modifier.padding(top = 6.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        Box(
+            Modifier.size(6.dp)
+                .background(Brush.linearGradient(listOf(tint, Violet)), CircleShape)
+        )
+        Text(
+            tr(LocalLang.current, name).uppercase(),
+            color = tint,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = if (langOf(LocalLang.current).rtl) 0.sp else 1.6.sp,
+        )
+    }
 }
 
 /** A round icon button with a content description. */
@@ -724,7 +793,16 @@ fun RoundIcon(image: ImageVector, description: String, onClick: () -> Unit) {
     IconButton(
         onClick = onClick,
         modifier =
-            Modifier.size(48.dp).clip(CircleShape).background(Panel).border(1.dp, Line, CircleShape),
+            Modifier.size(48.dp)
+                .shadow(10.dp, CircleShape, clip = false)
+                .clip(CircleShape)
+                .background(
+                    Brush.verticalGradient(
+                        if (darkTheme) listOf(Color(0xff1d233c), Panel)
+                        else listOf(Color.White, Color(0xffeef2fa))
+                    )
+                )
+                .border(1.dp, Line, CircleShape),
     ) {
         Icon(image, tr(LocalLang.current, description), tint = Ice)
     }
