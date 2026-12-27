@@ -23,12 +23,14 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -178,7 +180,7 @@ internal fun computeHomeTopBarLayout(
     }
 }
 
-/** Colors used by the compact Home "Server lock" toggle pill. */
+/** Colors shared by the two compact Home controls. */
 internal data class HomeServerLockPalette(
     val onFill: Color,
     val onBorder: Color,
@@ -225,7 +227,7 @@ internal fun homeServerLockPaletteFor(isDark: Boolean, accent: Color): HomeServe
     }
 }
 
-/** Placement computed for the responsive Home status + Server lock row. */
+/** Placement computed for the responsive Home status and controls. */
 internal data class HomeStatusBarPlacement(
     val widthPx: Int,
     val heightPx: Int,
@@ -317,6 +319,8 @@ fun Home(
     onSettings: () -> Unit = {},
     onLogs: () -> Unit = {},
     onToggleServerLock: (Boolean) -> Unit = {},
+    killSwitchOn: Boolean? = false,
+    onKillSwitch: () -> Unit = {},
 ) {
     val lang = LocalLang.current
     val node = p.current
@@ -390,6 +394,8 @@ fun Home(
                 toggleEnabled = !busy,
                 lockPalette = lockPalette,
                 onToggleServerLock = onToggleServerLock,
+                killSwitchOn = killSwitchOn,
+                onKillSwitch = onKillSwitch,
             )
             ConnectionClock(duration)
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -503,6 +509,7 @@ fun Home(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun HomeStatusBar(
     statusText: String,
@@ -514,6 +521,8 @@ private fun HomeStatusBar(
     toggleEnabled: Boolean,
     lockPalette: HomeServerLockPalette,
     onToggleServerLock: (Boolean) -> Unit,
+    killSwitchOn: Boolean?,
+    onKillSwitch: () -> Unit,
 ) {
     Layout(
         modifier = Modifier.fillMaxWidth(),
@@ -533,13 +542,26 @@ private fun HomeStatusBar(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            ServerLockToggle(
-                locked = serverLocked,
-                enabled = toggleEnabled,
-                lang = lang,
-                palette = lockPalette,
-                onToggle = onToggleServerLock,
-            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)) {
+                HomeStatusToggle(
+                    label = tr(lang, "Server lock"),
+                    icon = if (serverLocked) Icons.Outlined.Lock else Icons.Outlined.LockOpen,
+                    checked = serverLocked,
+                    enabled = toggleEnabled,
+                    lang = lang,
+                    palette = lockPalette,
+                    onToggle = onToggleServerLock,
+                )
+                HomeStatusToggle(
+                    label = tr(lang, "Kill switch"),
+                    icon = if (killSwitchOn == true) Icons.Outlined.GppGood else Icons.Outlined.Shield,
+                    checked = killSwitchOn,
+                    enabled = true,
+                    lang = lang,
+                    palette = lockPalette,
+                    onToggle = { onKillSwitch() },
+                )
+            }
         },
     ) { measurables, constraints ->
         val maxWidth = constraints.maxWidth
@@ -582,33 +604,32 @@ private fun HomeStatusBar(
 }
 
 @Composable
-private fun ServerLockToggle(
-    locked: Boolean,
+private fun HomeStatusToggle(
+    label: String,
+    icon: ImageVector,
+    checked: Boolean?,
     enabled: Boolean,
     lang: String,
     palette: HomeServerLockPalette,
     onToggle: (Boolean) -> Unit,
 ) {
-    val labelText = tr(lang, "Server lock")
-    val stateText = tr(lang, if (locked) "On" else "Off")
-    val fill = if (locked) palette.onFill else palette.offFill
-    val border = if (locked) palette.onBorder else palette.offBorder
-    val contentColor = if (locked) palette.onContent else palette.offContent
+    val stateText = checked?.let { tr(lang, if (it) "On" else "Off") }
+    val fill = if (checked == true) palette.onFill else palette.offFill
+    val border = if (checked == true) palette.onBorder else palette.offBorder
+    val contentColor = if (checked == true) palette.onContent else palette.offContent
     val alpha = if (enabled) 1f else 0.55f
+    val interaction =
+        if (checked == null) Modifier.clickable(role = Role.Button) { onToggle(true) }
+        else Modifier.toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = onToggle)
     Box(
         modifier =
             Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                 .clip(RoundedCornerShape(999.dp))
                 .semantics(mergeDescendants = true) {
-                    contentDescription = labelText
-                    stateDescription = stateText
+                    contentDescription = label
+                    if (stateText != null) stateDescription = stateText
                 }
-                .toggleable(
-                    value = locked,
-                    enabled = enabled,
-                    role = Role.Switch,
-                    onValueChange = onToggle,
-                ),
+                .then(interaction),
         contentAlignment = Alignment.Center,
     ) {
         Row(
@@ -616,22 +637,23 @@ private fun ServerLockToggle(
                 Modifier.clip(RoundedCornerShape(999.dp))
                     .background(fill.copy(alpha = fill.alpha * alpha))
                     .border(1.dp, border.copy(alpha = border.alpha * alpha), RoundedCornerShape(999.dp))
-                    .padding(horizontal = 11.dp, vertical = 6.dp),
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Icon(
-                imageVector = if (locked) Icons.Outlined.Lock else Icons.Outlined.LockOpen,
+                imageVector = icon,
                 contentDescription = null,
                 tint = contentColor.copy(alpha = contentColor.alpha * alpha),
                 modifier = Modifier.size(14.dp),
             )
             Text(
-                text = "$labelText · $stateText",
+                text = if (stateText != null) "$label · $stateText" else label,
+                modifier = Modifier.clearAndSetSemantics { },
                 color = contentColor.copy(alpha = contentColor.alpha * alpha),
                 fontSize = 12.sp,
                 lineHeight = 14.sp,
-                fontWeight = if (locked) FontWeight.SemiBold else FontWeight.Medium,
+                fontWeight = if (checked == true) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 1,
                 softWrap = false,
                 overflow = TextOverflow.Ellipsis,
@@ -1027,6 +1049,7 @@ private fun HomePreviewHost(
     isDark: Boolean,
     session: Session = Session(),
     serverLock: Boolean = true,
+    killSwitchOn: Boolean = false,
 ) {
     val accent = if (isDark) swatches[DEFAULT_ACCENT] else lightAccents[DEFAULT_ACCENT]
     val bg = if (isDark) Color(0xff080a14) else Color(0xfff4f6fb)
@@ -1050,6 +1073,7 @@ private fun HomePreviewHost(
                     false,
                     {},
                     {},
+                    killSwitchOn = killSwitchOn,
                 )
             }
         }
@@ -1081,7 +1105,7 @@ private fun HomePreviewDisconnectMessage() {
 @Preview(name = "393dp Light Connected", showBackground = true, backgroundColor = 0xfff4f6fb, widthDp = 393, heightDp = 360)
 @Composable
 private fun HomePreviewConnected() {
-    HomePreviewHost(isDark = false, session = Session(phase = Phase.ON))
+    HomePreviewHost(isDark = false, session = Session(phase = Phase.ON), killSwitchOn = true)
 }
 
 @Preview(name = "393dp Dark", showBackground = true, backgroundColor = 0xff080a14, widthDp = 393, heightDp = 360)
@@ -1103,7 +1127,11 @@ private fun HomePreviewDarkLockOff() {
 @Preview(name = "350dp Light", showBackground = true, backgroundColor = 0xfff4f6fb, widthDp = 350, heightDp = 380)
 @Composable
 private fun HomePreviewBreakpoint350() {
-    HomePreviewHost(isDark = false, serverLock = true)
+    HomePreviewHost(
+        isDark = false,
+        session = Session(phase = Phase.STARTING, disconnectNote = "Stabilizing connection…"),
+        killSwitchOn = true,
+    )
 }
 
 @Preview(name = "320dp Light", showBackground = true, backgroundColor = 0xfff4f6fb, widthDp = 320, heightDp = 390)
@@ -1130,6 +1158,7 @@ private fun HomePreviewCompactDarkLargeFont() {
     HomePreviewHost(
         isDark = true,
         serverLock = true,
+        killSwitchOn = true,
         session = Session(problem = "Locked server \"Germany\" was deleted or is unavailable. VPN disconnected."),
     )
 }

@@ -13,6 +13,7 @@ import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.provider.Settings as AndroidSettings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -49,7 +50,11 @@ import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * App theme: light by default, with dark available in
@@ -174,6 +179,19 @@ fun Veloce(vm: VeloceModel) {
     }
     var plainDialog by remember { mutableStateOf(false) }
     var unlockServerLockPrompt by remember { mutableStateOf(false) }
+    var killSwitchPrompt by rememberSaveable { mutableStateOf(false) }
+    var killSwitchOn by remember { mutableStateOf<Boolean?>(null) }
+    var vpnSettingsRefresh by remember { mutableIntStateOf(0) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { vpnSettingsRefresh++ }
+    LaunchedEffect(vpnSettingsRefresh, session.phase) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            killSwitchOn = withContext(Dispatchers.IO) {
+                // This read-only system query checks the calling UID's VPN configuration,
+                // so it works without starting a VPN service or establishing an interface.
+                runCatching { VpnService().isLockdownEnabled }.getOrNull()
+            }
+        }
+    }
     var quickScanning by remember { mutableStateOf(false) }
     var httpImportPrompt by remember { mutableStateOf<Incoming?>(null) }
     var permissionPending by rememberSaveable { mutableStateOf(false) }
@@ -515,6 +533,8 @@ fun Veloce(vm: VeloceModel) {
                                                 if (wantLocked) vm.setServerLock(true)
                                                 else unlockServerLockPrompt = true
                                             },
+                                            killSwitchOn = killSwitchOn,
+                                            onKillSwitch = { killSwitchPrompt = true },
                                             connectingSince = connectingSince,
                                             ping =
                                                 chosen?.takeIf {
@@ -730,6 +750,55 @@ fun Veloce(vm: VeloceModel) {
                         }
                     },
                 )
+            if (killSwitchPrompt) {
+                val lang = LocalLang.current
+                val supported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
+                val proxyMode = ui.profile.policy.serviceMode == "proxy"
+                val canOpenSettings = supported && (!proxyMode || killSwitchOn != false)
+                AlertDialog(
+                    onDismissRequest = { killSwitchPrompt = false },
+                    title = { Text(tr(lang, "Kill switch")) },
+                    text = {
+                        Text(
+                            tr(
+                                lang,
+                                when {
+                                    !supported -> "The kill switch requires Android 7 or later."
+                                    proxyMode && killSwitchOn == false ->
+                                        "Switch Arq to VPN mode in Tunnel settings before enabling the kill switch."
+                                    proxyMode ->
+                                        "The kill switch requires VPN mode. To use Proxy mode, turn off “Block connections without VPN” in Arq’s Android VPN settings."
+                                    killSwitchOn == true ->
+                                        "Android blocks traffic outside Arq, including during recovery. To turn off the kill switch, open Arq’s Android VPN settings and turn off “Block connections without VPN”."
+                                    else ->
+                                        "Tap the gear next to Arq in Android’s VPN settings. Turn on “Always-on VPN”, then use “Block connections without VPN” to control the kill switch. It blocks traffic outside Arq, including during recovery."
+                                },
+                            )
+                        )
+                    },
+                    confirmButton = {
+                        if (canOpenSettings) {
+                            TextButton(onClick = {
+                                killSwitchPrompt = false
+                                runCatching {
+                                    c.startActivity(Intent(AndroidSettings.ACTION_VPN_SETTINGS))
+                                }.onFailure { vm.message("Could not open VPN settings.") }
+                            }) { Text(tr(lang, "Open VPN settings")) }
+                        } else {
+                            TextButton(onClick = { killSwitchPrompt = false }) {
+                                Text(tr(lang, "Close"))
+                            }
+                        }
+                    },
+                    dismissButton = {
+                        if (canOpenSettings) {
+                            TextButton(onClick = { killSwitchPrompt = false }) {
+                                Text(tr(lang, "Cancel"))
+                            }
+                        }
+                    },
+                )
+            }
             if (plainDialog)
                 AlertDialog(
                     onDismissRequest = { plainDialog = false },

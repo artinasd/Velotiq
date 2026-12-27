@@ -778,7 +778,7 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     private fun parse(text: String, name: String = ""): Pair<List<Node>, String> {
-        val data = JSONObject(Core.parseFeed(app, text, name))
+        val data = XhttpImportCompatibility.parse(text) { JSONObject(Core.parseFeed(app, it, name)) }
         val nodes = data.getJSONArray("Nodes").objects().map { Node.read(it) }
         check(nodes.isNotEmpty())
         if (data.optBoolean("AmneziaWG")) return nodes to "AmneziaWG server imported"

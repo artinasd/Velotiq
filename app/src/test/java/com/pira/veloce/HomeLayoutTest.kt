@@ -159,13 +159,13 @@ class HomeLayoutTest {
         )
 
     @Test
-    fun statusBarPlacesStatusAndServerLockOnOneRowWhenSpacePermits() {
-        val p = statusLayoutAt(widthDp = 393, statusWidthDp = 120, toggleWidthDp = 148)
+    fun statusBarPlacesStatusAndBothControlsOnOneRowWhenSpacePermits() {
+        val p = statusLayoutAt(widthDp = 393, statusWidthDp = 110, toggleWidthDp = 226)
         assertFalse(p.wrapped)
         assertEquals(20, p.horizontalPadPx)
         assertEquals(48, p.heightPx)
-        assertTrue(p.statusX + 120 + 12 <= p.toggleX)
-        assertTrue(p.toggleX + 148 <= 393 - 20)
+        assertTrue(p.statusX + 110 + 12 <= p.toggleX)
+        assertTrue(p.toggleX + 226 <= 393 - 20)
         assertEquals(15, p.statusY)
         assertEquals(0, p.toggleY)
     }
@@ -173,17 +173,17 @@ class HomeLayoutTest {
     @Test
     fun statusBarWrapsCleanlyAt350Dp320DpAndLargeTextWithoutOverlap() {
         // 350dp compact breakpoint uses 12dp pad and 8dp gap (contentWidth = 326dp).
-        val on350Single = statusLayoutAt(widthDp = 350, statusWidthDp = 120, toggleWidthDp = 148)
+        val on350Single = statusLayoutAt(widthDp = 350, statusWidthDp = 96, toggleWidthDp = 220)
         assertFalse(on350Single.wrapped)
         assertEquals(12, on350Single.horizontalPadPx)
-        assertTrue(on350Single.statusX + 120 + 8 <= on350Single.toggleX)
+        assertTrue(on350Single.statusX + 96 + 8 <= on350Single.toggleX)
 
-        // Larger font / "OFF" state / longer status string wraps cleanly to 2 rows.
+        // The wider control group goes below the status on narrow screens.
         val cases = listOf(
-            Triple(350, 175, 168),
-            Triple(320, 142, 162),
-            Triple(320, 210, 198),
-            Triple(393, 210, 198),
+            Triple(350, 110, 226),
+            Triple(320, 110, 226),
+            Triple(320, 210, 242),
+            Triple(393, 210, 242),
         )
         cases.forEach { (w, statusW, toggleW) ->
             val p = statusLayoutAt(widthDp = w, statusWidthDp = statusW, toggleWidthDp = toggleW, statusHeightDp = 24, toggleHeightDp = 48)
@@ -197,6 +197,20 @@ class HomeLayoutTest {
             assertTrue("toggle left bound", p.toggleX >= pad)
             assertTrue("toggle right bound", p.toggleX + toggleW <= w - pad)
         }
+    }
+
+    @Test
+    fun statusBarLeavesRoomForBothRowsOfControlsAtLargeFontSizes() {
+        val p = statusLayoutAt(
+            widthDp = 320,
+            statusWidthDp = 210,
+            toggleWidthDp = 296,
+            statusHeightDp = 24,
+            toggleHeightDp = 96,
+        )
+        assertTrue(p.wrapped)
+        assertEquals(26, p.toggleY)
+        assertEquals(122, p.heightPx)
     }
 
     @Test
