@@ -18,16 +18,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.repeatOnLifecycle
 import java.util.Locale
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 
 private enum class PhoneFamily(val label: String, val unlock: String, val developerMenu: String) {
     STANDARD("Pixel / Motorola / Nokia / Sony", "standard_unlock", "standard_menu"),
@@ -55,21 +54,6 @@ private fun phoneFamily(): PhoneFamily {
 @Composable
 private fun g(key: String) = gpsText(LocalLang.current, key)
 
-@Composable
-private fun monitorGps() {
-    val context = LocalContext.current
-    val owner = LocalLifecycleOwner.current
-    LaunchedEffect(context, owner) {
-        GpsSpoofing.initialize(context)
-        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            while (isActive) {
-                GpsSpoofing.refresh()
-                delay(500L)
-            }
-        }
-    }
-}
-
 private fun statusKey(status: GpsStatus): String = when (status) {
     GpsStatus.OFF -> "off"
     GpsStatus.NEEDS_PERMISSION -> "permission"
@@ -85,30 +69,58 @@ private fun statusKey(status: GpsStatus): String = when (status) {
     GpsStatus.CLEANUP_REQUIRED -> "cleanup"
 }
 
-private fun setupComplete(status: GpsStatus) =
-    status in setOf(GpsStatus.READY, GpsStatus.WAITING_EXIT, GpsStatus.ACTIVE, GpsStatus.DEGRADED, GpsStatus.PROXY_ONLY)
+// Reserve the height of the longest runtime status at the current width,
+// language and font scale. Only the displayed status enters accessibility.
+@Composable
+private fun GpsStatusText(status: GpsStatus, fontSize: TextUnit, lineHeight: TextUnit) {
+    val lang = LocalLang.current
+    val style = LocalTextStyle.current.copy(fontSize = fontSize, lineHeight = lineHeight)
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val runtime = GpsStatus.entries.filter { it.setupComplete }
+    val color = when (status) {
+        GpsStatus.ACTIVE -> tint
+        GpsStatus.DEGRADED, GpsStatus.ERROR, GpsStatus.CLEANUP_REQUIRED -> Coral
+        else -> Mist
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val width = constraints.maxWidth
+        val minimum = remember(lang, style, measurer, width, density) {
+            runtime.maxOf { item ->
+                measurer.measure(
+                    text = gpsText(lang, statusKey(item)),
+                    style = style,
+                    constraints = Constraints(maxWidth = width),
+                ).size.height
+            }
+        }
+        Text(
+            gpsText(lang, statusKey(status)),
+            modifier = Modifier.fillMaxWidth().heightIn(min = with(density) { minimum.toDp() }),
+            color = color,
+            style = style,
+        )
+    }
+}
+
+private val GpsUiState.showControls: Boolean
+    get() = enabled || status == GpsStatus.CLEANUP_REQUIRED || status == GpsStatus.RESTORING
 
 /** The toggle in Settings. Explicit enable opens the full-screen setup page. */
 @Composable
 internal fun GpsSettingsCard(openGuide: () -> Unit) {
     val context = LocalContext.current
-    monitorGps()
     val state by GpsSpoofing.state.collectAsStateWithLifecycle()
     CardBox {
         Toggle(g("title"), g("summary"), state.enabled) { enabled ->
             GpsSpoofing.setEnabled(context, enabled)
             if (enabled) openGuide()
         }
-        if (state.enabled || state.status == GpsStatus.CLEANUP_REQUIRED) {
+        if (state.showControls) {
             HorizontalDivider(color = Line)
-            Text(
-                g(statusKey(state.status)),
-                color = if (state.status == GpsStatus.ACTIVE || state.status == GpsStatus.DEGRADED) tint else Mist,
-                fontSize = 13.sp,
-                lineHeight = 19.sp,
-            )
+            GpsStatusText(state.status, 13.sp, 19.sp)
         }
-        if (state.enabled || state.status == GpsStatus.CLEANUP_REQUIRED) {
+        if (state.showControls) {
             OutlinedButton(onClick = openGuide, modifier = Modifier.fillMaxWidth()) {
                 Text(g("guide"))
             }
@@ -136,15 +148,13 @@ private fun GuideStep(number: Int, title: String, detail: String) {
 internal fun GpsGuide(back: () -> Unit) {
     val context = LocalContext.current
     val lang = LocalLang.current
-    monitorGps()
     val state by GpsSpoofing.state.collectAsStateWithLifecycle()
-    val session by Tunnel.live.collectAsStateWithLifecycle()
     var familyName by rememberSaveable { mutableStateOf(phoneFamily().name) }
     val family = PhoneFamily.entries.firstOrNull { it.name == familyName } ?: phoneFamily()
     var familyMenu by remember { mutableStateOf(false) }
     var settingsFailed by rememberSaveable { mutableStateOf(false) }
     var showInstructions by rememberSaveable { mutableStateOf(false) }
-    val success = state.enabled && setupComplete(state.status)
+    val success = state.enabled && state.status.setupComplete
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
@@ -173,18 +183,16 @@ internal fun GpsGuide(back: () -> Unit) {
                 )
                 Text(
                     if (!state.enabled && state.status == GpsStatus.OFF) tr(lang, "Disabled")
-                    else g(if (state.status == GpsStatus.ACTIVE) "success_active"
-                        else if (success) "success_setup" else "setup"),
+                    else g(if (success) "success_setup" else "setup"),
                     fontSize = 19.sp,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f),
                 )
             }
-            Text(g(statusKey(state.status)), color = Mist, fontSize = 14.sp, lineHeight = 21.sp)
-            if (state.status == GpsStatus.ACTIVE) {
-                session.exit?.takeIf { it.coordinates != null }?.let {
-                    Text(it.label, color = tint, fontWeight = FontWeight.Bold)
-                }
+            GpsStatusText(state.status, 14.sp, 21.sp)
+            // The exit label belongs to the connection, independent of provider retry state.
+            state.exitLabel?.takeIf { it.isNotBlank() }?.let {
+                Text(it, color = Mist, fontWeight = FontWeight.Bold)
             }
             if (success) {
                 Button(onClick = back, modifier = Modifier.fillMaxWidth()) {
@@ -197,8 +205,10 @@ internal fun GpsGuide(back: () -> Unit) {
             }
         }
 
+        if (state.enabled) GpsLocationPermissionCard(state)
+
         if (!success || showInstructions) {
-            if (state.enabled || state.status == GpsStatus.CLEANUP_REQUIRED) {
+            if (state.showControls) {
                 CardBox {
                     Label(g("phone"))
                     Text(Build.MANUFACTURER + " " + Build.MODEL + " · Android " + Build.VERSION.RELEASE,
@@ -269,7 +279,7 @@ internal fun GpsGuide(back: () -> Unit) {
                 GpsSpoofing.setEnabled(context, enabled)
                 showInstructions = false
             }
-            if (state.enabled || state.status == GpsStatus.CLEANUP_REQUIRED) {
+            if (state.showControls) {
                 Text(g("disable_detail"), color = Mist, fontSize = 13.sp, lineHeight = 20.sp)
             }
         }

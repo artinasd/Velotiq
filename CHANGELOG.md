@@ -2,8 +2,6 @@
 
 # Changelog
 
-## Unreleased
-
 **Every Veloce release and what changed in it.**
 
 [![Latest release](https://img.shields.io/github/v/release/frank-vpl/Veloce?style=for-the-badge&label=Latest&color=6d5df6)](https://github.com/frank-vpl/Veloce/releases/latest)
@@ -15,6 +13,22 @@ All notable changes to Veloce are documented here, newest first.
 Versions follow [Semantic Versioning](https://semver.org).
 
 ---
+
+## Unreleased
+
+### Added
+- Optional foreground Android location permission and a one-shot GPS guide
+  check using Google fused location or a framework provider. Includes all
+  seven UI languages and a shortcut to app permissions.
+
+### Fixed
+- Settings / GPS guide flicker during mock-provider retries: one periodic
+  service refresh, stable status height and setup controls, and a persistent
+  failure warning until a source recovers. Traffic counters update only the
+  screens that display them.
+- Google mock fixes confirm their submitted coordinates, retry failed
+  operations with elapsed-time backoff, and complete pending cleanup before
+  a new mock session.
 
 ## [1.0.64] - 2026-12-27
 

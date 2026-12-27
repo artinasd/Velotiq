@@ -15,8 +15,21 @@ Managed devices or restricted OS builds may not permit mock locations.
 
 - An explicit locally saved opt-in is required. Profile imports and exports
   cannot silently enable GPS spoofing; resetting Settings or Routing turns it off.
-- The guide checks the Android mock-location app op and the system Location
-  switch on return and twice per second while the page is visible.
+- The guide checks Android mock-location selection and the system Location
+  switch on returning to Veloce or pressing Check. While connected, the VPN
+  service alone maintains the periodic mock-provider refresh. Traffic
+  counters and provider retries do not reload Settings or the GPS guide.
+- In the guide, **Allow location & check** requests Android's foreground
+  precise/approximate location permission. Denial does not block the VPN or
+  mock injection. **App permissions** opens the Android app settings to
+  change permission later. Once a VPN exit and mock providers are available,
+  the explicit check requests one fresh location from Google Play Services,
+  or from a framework provider if Google Play Services is absent. It reports
+  whether that sample is mock and matches the exit (with approximate-location
+  tolerance when necessary). Android can show the access in its privacy
+  dashboard / Recent access after location is actually accessed. Results
+  are local and session-specific. The one-shot request times out and is
+  cancelled when the guide closes or the activity leaves the foreground.
 - **Setup successful** means Android reports the required settings. It is not
   a claim of active spoofing. Connect in VPN mode, not local Proxy mode.
 - The existing exit lookup (through the active connection's mixed inbound) now
@@ -27,7 +40,9 @@ Managed devices or restricted OS builds may not permit mock locations.
   twice per second using Android's framework GPS, network and fused test
   providers and, on devices with Google Play Services, the Google Fused
   Location Provider's global mock mode. Google enable/fix/disable operations
-  are serialized and coalesced so callbacks cannot land out of order.
+  run one at a time so callbacks cannot confirm another target or land out
+  of order. An actual source failure retains its warning during retries
+  until a successful fix; failed optional sources retry after five seconds.
   **Active** is shown only after the core GPS/network providers accept a fix
   for the exact current connection and no source is still unconfirmed;
   **Synchronizing** means Google has not confirmed yet, and **Active with a
@@ -56,8 +71,10 @@ Android labels these fixes as mock; apps may detect or ignore them. Apps can
 also infer location from Wi-Fi, Bluetooth, cellular, cached data, raw GNSS,
 accounts, IP bypass routes or their own location providers. A VPN is not a
 guarantee that every app or website receives the VPN IP or coordinates. Veloce
-does not request access to the phone's real location and does not upload it.
-The two exit lookup services see the connection's public IP as before.
+requests location access only when you choose the optional foreground
+check. That check may receive a real location if mocking fails; Veloce
+does not store, log or upload the sample. The two exit lookup services
+see the connection's public IP as before.
 
 Do not use spoofing for navigation, emergency services or other location-critical
 tasks. Forced process termination and vendor restrictions can interfere with
@@ -72,6 +89,10 @@ restoration. Menu names and paths vary by firmware, system language and region.
 2. Enable: guide opens immediately. Before selecting Veloce, no success state.
    Follow the device-family guide; verify automatic transition on return, in
    all seven app languages. Turn system Location off and verify the warning.
+   Test grant precise, approximate-only, deny, allow once, and regrant through
+   App permissions. With mock injection running, run Check location and verify
+   the Veloce entry in Android Location / Recent access on supported devices.
+   Background or close the guide during a check and confirm that it stops.
 3. With no VPN, expect Setup successful / Ready (not Active). Connect a VPN
    with valid exit coordinates; wait for Active. Use a standard Android
    LocationManager test app to observe mock GPS and network fixes. Validate the
@@ -83,6 +104,10 @@ restoration. Menu names and paths vary by firmware, system language and region.
    and VPN traffic should continue. Test disconnect, VPN revoke, service
    teardown, background, process interruption, re-opening and permission revoke.
    Simulate provider errors and verify cleanup status plus recovery guidance.
+   Keep Settings and the GPS guide open across multiple failed Google retries:
+   the warnings, controls and scroll positions should remain stable. Verify
+   the warning clears only on confirmed recovery and retry timing does not
+   change when opening another screen.
 6. Verify fresh install/upgrade defaults, persistence of an explicit opt-in,
    reset from Settings and Routing, and that profile import cannot enable it.
 7. Test a representative set of Android versions (API 23, 28, 31, 33 and

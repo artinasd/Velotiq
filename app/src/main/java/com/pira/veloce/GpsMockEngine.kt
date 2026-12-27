@@ -27,6 +27,14 @@ internal enum class GpsStatus {
     SYNCING, ACTIVE, DEGRADED, ERROR, RESTORING, CLEANUP_REQUIRED
 }
 
+/** Setup prerequisites are separate from the health of the running providers. */
+internal val GpsStatus.setupComplete: Boolean
+    get() = when (this) {
+        GpsStatus.READY, GpsStatus.PROXY_ONLY, GpsStatus.WAITING_EXIT,
+        GpsStatus.SYNCING, GpsStatus.ACTIVE, GpsStatus.DEGRADED, GpsStatus.ERROR -> true
+        else -> false
+    }
+
 /** Thrown by a backend when an operation was queued but is not confirmed yet. */
 internal class GpsPendingException : Exception("mock operation pending")
 
@@ -57,19 +65,23 @@ internal interface GpsProviderBackend {
  * coordinator on the main looper; asynchronous Google callbacks are serialized
  * inside the backend.
  */
-internal class GpsMockEngine(private val backend: GpsProviderBackend) {
+internal class GpsMockEngine(
+    private val backend: GpsProviderBackend,
+    private val nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
+) {
     private val required = listOf("gps", "network")
     private val optional = listOf("fused", "google")
     private val installed = mutableSetOf<String>()
-    private val failedOptional = mutableMapOf<String, Int>()
+    private val failedOptional = mutableMapOf<String, Long>()
     private var active: GpsTarget? = null
-    private var tick = 0
+    private var cleaning = false
 
     /** True when every owned provider is confirmed removed. */
     fun clear(): Boolean = clearResult() == GpsRemoveResult.REMOVED
 
     private fun clearResult(): GpsRemoveResult {
         active = null
+        cleaning = true
         // Attempt every removal even when an earlier one fails or is pending.
         var result = GpsRemoveResult.REMOVED
         for (provider in backend.owned()) {
@@ -83,6 +95,7 @@ internal class GpsMockEngine(private val backend: GpsProviderBackend) {
         if (result == GpsRemoveResult.REMOVED) {
             installed.clear()
             failedOptional.clear()
+            cleaning = false
         }
         return result
     }
@@ -94,7 +107,6 @@ internal class GpsMockEngine(private val backend: GpsProviderBackend) {
     }
 
     fun update(enabled: Boolean, connection: GpsConnection, target: GpsTarget?): GpsStatus {
-        tick++
         if (!enabled) return inactive(GpsStatus.OFF)
         if (!runCatching { backend.allowed() }.getOrDefault(false))
             return inactive(GpsStatus.NEEDS_PERMISSION)
@@ -106,7 +118,7 @@ internal class GpsMockEngine(private val backend: GpsProviderBackend) {
 
         // A stale target from an interrupted process must go before a new fix;
         // a live target change keeps healthy providers and just re-injects.
-        if (active == null && backend.owned().isNotEmpty() && installed.isEmpty()) {
+        if (cleaning || (active == null && backend.owned().isNotEmpty() && installed.isEmpty())) {
             when (clearResult()) {
                 GpsRemoveResult.REMOVED -> Unit
                 GpsRemoveResult.PENDING -> return GpsStatus.RESTORING
@@ -115,18 +127,18 @@ internal class GpsMockEngine(private val backend: GpsProviderBackend) {
         }
 
         var requiredFailed = false
-        var optionalFailed = false
         var pending = false
         for (provider in required + optional) {
             if (provider in optional &&
-                !runCatching { backend.available(provider) }.getOrDefault(false)) continue
-            // Retry a failed optional source about every five seconds at the
-            // coordinator's twice-per-second refresh, not on every tick.
-            val retryAt = failedOptional[provider]
-            if (retryAt != null && tick < retryAt && provider !in installed) {
-                optionalFailed = true
+                !runCatching { backend.available(provider) }.getOrDefault(false)) {
+                failedOptional.remove(provider)
                 continue
             }
+            // Use elapsed time, independent of UI refreshes or asynchronous
+            // callbacks. Keep the warning through pending retries until a
+            // fresh fix actually succeeds, including failures after install.
+            val retryAt = failedOptional[provider]
+            if (retryAt != null && nowMs() < retryAt) continue
             try {
                 if (provider !in installed) {
                     backend.install(provider)
@@ -139,8 +151,7 @@ internal class GpsMockEngine(private val backend: GpsProviderBackend) {
             } catch (_: Exception) {
                 if (provider in required) requiredFailed = true
                 else {
-                    optionalFailed = true
-                    if (provider !in installed) failedOptional[provider] = tick + 10
+                    failedOptional[provider] = nowMs() + 5_000L
                 }
             }
         }
@@ -154,8 +165,8 @@ internal class GpsMockEngine(private val backend: GpsProviderBackend) {
         }
         active = target
         return when {
+            failedOptional.isNotEmpty() -> GpsStatus.DEGRADED
             pending -> GpsStatus.SYNCING
-            optionalFailed -> GpsStatus.DEGRADED
             else -> GpsStatus.ACTIVE
         }
     }

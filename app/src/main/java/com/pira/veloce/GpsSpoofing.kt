@@ -20,12 +20,23 @@ import com.google.android.gms.tasks.Task
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-internal data class GpsUiState(val enabled: Boolean = false, val status: GpsStatus = GpsStatus.OFF)
+internal data class GpsUiState(
+    val enabled: Boolean = false,
+    val status: GpsStatus = GpsStatus.OFF,
+    val target: GpsTarget? = null,
+    val exitLabel: String? = null,
+) {
+    val diagnosticTarget: GpsTarget?
+        get() = target?.takeIf {
+            enabled && status in setOf(GpsStatus.SYNCING, GpsStatus.ACTIVE, GpsStatus.DEGRADED)
+        }
+}
 
 /**
  * Explicit, device-local opt-in, separate from importable/exportable profiles.
  * The existing foreground VPN service owns injection even when the UI is closed.
- * No location permission, location reading, extra network requests or root needed.
+ * Injection requires no real-location read. The separate foreground guide can
+ * request read permission for a user-initiated local diagnostic.
  * All entry points except requestRefresh() are called on the main looper.
  */
 internal object GpsSpoofing {
@@ -43,10 +54,7 @@ internal object GpsSpoofing {
     private val tick = object : Runnable {
         override fun run() {
             refresh()
-            if (service != null && (state.value.enabled ||
-                    state.value.status == GpsStatus.CLEANUP_REQUIRED ||
-                    state.value.status == GpsStatus.RESTORING))
-                handler.postDelayed(this, PERIOD_MS)
+            if (shouldTick()) handler.postDelayed(this, PERIOD_MS)
         }
     }
 
@@ -79,6 +87,7 @@ internal object GpsSpoofing {
         handler.removeCallbacks(tick)
         // Restores real framework providers even if the session still says ON.
         refresh()
+        schedule()
     }
 
     /** Called after a connection phase or exit-location change from any thread. */
@@ -89,12 +98,14 @@ internal object GpsSpoofing {
         }
     }
 
+    private fun shouldTick(): Boolean =
+        state.value.status == GpsStatus.RESTORING ||
+            (service != null && (state.value.enabled ||
+                state.value.status == GpsStatus.CLEANUP_REQUIRED))
+
     private fun schedule() {
         handler.removeCallbacks(tick)
-        if (service != null && (state.value.enabled ||
-                state.value.status == GpsStatus.CLEANUP_REQUIRED ||
-                state.value.status == GpsStatus.RESTORING))
-            handler.postDelayed(tick, PERIOD_MS)
+        if (shouldTick()) handler.postDelayed(tick, PERIOD_MS)
     }
 
     fun refresh() {
@@ -112,7 +123,8 @@ internal object GpsSpoofing {
                 GpsTarget(ExitConnectionKey(session.id, session.started), it)
             } else null
         val status = controller.update(enabled, connection, target)
-        mutableState.value = GpsUiState(enabled, status)
+        mutableState.value = GpsUiState(enabled, status, target.takeIf { enabled },
+            session.exit?.label?.takeIf { enabled && target != null })
     }
 }
 
@@ -124,19 +136,15 @@ private class AndroidGpsBackend(
     private val appOps = context.getSystemService(AppOpsManager::class.java)
     private val knownProviders = setOf("gps", "network", "fused", GOOGLE)
 
-    // Google Play Services Fused Location mock state. Every enable/fix/disable
-    // operation is serialized through one queue so callbacks can never land
-    // out of order (e.g. a late enable resurrecting mock mode after disable).
+    // One Google operation at a time. Capture the coordinates of the actual
+    // submitted fix, never those of a subsequent refresh.
     private var fusedClient: FusedLocationProviderClient? = null
-    private val googleQueue = ArrayDeque<() -> Task<Void>>()
     private var googleBusy = false
     private var googleModeConfirmed = false
-    private var googleEnablePending = false
-    private var googleDisablePending = false
     private var googleConfirmedFix: GpsCoordinates? = null
-    private var googlePendingFix: GpsCoordinates? = null
-    private var googleError = false
-    private var googleLastAttemptMs = 0L
+    private var googleFailure = false
+    private var googleRemoveFailed = false
+    private var googleRemoveRetryAt = 0L
 
     override fun allowed(): Boolean =
         appOps?.checkOpNoThrow(AppOpsManager.OPSTR_MOCK_LOCATION, Process.myUid(),
@@ -148,8 +156,11 @@ private class AndroidGpsBackend(
             Settings.Secure.LOCATION_MODE_OFF) != Settings.Secure.LOCATION_MODE_OFF
     }
 
-    override fun available(provider: String): Boolean =
-        provider != GOOGLE || googleAvailable()
+    override fun available(provider: String): Boolean = when (provider) {
+        GOOGLE -> googleAvailable()
+        "fused" -> locations?.allProviders?.contains(provider) == true
+        else -> true
+    }
 
     private fun googleAvailable(): Boolean = runCatching {
         @Suppress("DEPRECATION")
@@ -202,17 +213,22 @@ private class AndroidGpsBackend(
         manager.setTestProviderEnabled(provider, true)
     }
 
+    private fun reportGoogleFailure() {
+        if (googleFailure) {
+            googleFailure = false
+            // The engine owns the retry delay and keeps its warning until success.
+            error("Google mock operation failed")
+        }
+    }
+
     private fun installGoogle() {
+        reportGoogleFailure()
         if (googleModeConfirmed) return
-        if (googleEnablePending) throw GpsPendingException()
-        throttleGoogle()
-        mark(GOOGLE, true)
-        googleEnablePending = true
-        googleError = false
-        enqueueGoogle({ googleClient().setMockMode(true) }) { ok ->
-            googleEnablePending = false
+        if (googleBusy) throw GpsPendingException()
+        if (GOOGLE !in owned()) mark(GOOGLE, true)
+        runGoogle({ googleClient().setMockMode(true) }) { ok ->
             googleModeConfirmed = ok
-            googleError = !ok
+            googleFailure = !ok
             true
         }
         throw GpsPendingException()
@@ -233,23 +249,13 @@ private class AndroidGpsBackend(
     }
 
     private fun injectGoogle(coordinates: GpsCoordinates) {
-        if (!googleModeConfirmed) {
-            if (googleEnablePending) throw GpsPendingException()
-            check(!googleError) { "Google mock mode was rejected" }
-            throw GpsPendingException()
-        }
-        if (googlePendingFix != null) {
-            // Coalesce refreshes behind the in-flight fix instead of queueing
-            // one task per tick; a confirmed fix for this target stays healthy.
-            googlePendingFix = coordinates
+        reportGoogleFailure()
+        if (!googleModeConfirmed) installGoogle()
+        // Keep a previously confirmed fix healthy during routine refreshes.
+        if (googleBusy) {
             if (googleConfirmedFix == coordinates) return
             throw GpsPendingException()
         }
-        if (googleError && googleConfirmedFix != coordinates) {
-            throttleGoogle()
-            googleError = false
-        }
-        googlePendingFix = coordinates
         val fix = Location("fused").apply {
             latitude = coordinates.latitude
             longitude = coordinates.longitude
@@ -257,20 +263,19 @@ private class AndroidGpsBackend(
             time = System.currentTimeMillis()
             elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos()
         }
-        enqueueGoogle({ googleClient().setMockLocation(fix) }) { ok ->
-            val sent = googlePendingFix
-            val firstForTarget = googleConfirmedFix != sent
-            googlePendingFix = null
+        runGoogle({ googleClient().setMockLocation(fix) }) { ok ->
+            val firstForTarget = googleConfirmedFix != coordinates
             if (ok) {
-                googleConfirmedFix = sent
-                googleError = false
-            } else googleError = true
-            // Only a first confirmation (or an error) changes the status;
-            // routine refreshes must not drive a refresh loop.
+                googleConfirmedFix = coordinates
+            } else {
+                // Invalidate the old confirmation and retry mock mode after
+                // the engine's backoff. Never report a failed fix as healthy.
+                googleConfirmedFix = null
+                googleModeConfirmed = false
+                googleFailure = true
+            }
             firstForTarget || !ok
         }
-        // The first fix for a target must be confirmed before claiming Active;
-        // later refreshes of the same target do not flip the status back.
         if (googleConfirmedFix != coordinates) throw GpsPendingException()
     }
 
@@ -291,58 +296,39 @@ private class AndroidGpsBackend(
     }
 
     private fun removeGoogle(): GpsRemoveResult {
-        if (googleDisablePending) return GpsRemoveResult.PENDING
-        if (!googleModeConfirmed && !googleEnablePending && googleConfirmedFix == null &&
-            !googleError) {
-            // Marker from an interrupted process with nothing confirmed in this
-            // one: still ask Google to leave mock mode, below.
-        }
+        if (googleBusy) return if (googleRemoveFailed) GpsRemoveResult.FAILED
+            else GpsRemoveResult.PENDING
         if (!allowed()) return GpsRemoveResult.FAILED
-        runCatching { throttleGoogle() }.getOrElse { return GpsRemoveResult.PENDING }
-        googleDisablePending = true
-        enqueueGoogle({ googleClient().setMockMode(false) }) { ok ->
-            googleDisablePending = false
+        if (SystemClock.elapsedRealtime() < googleRemoveRetryAt)
+            return GpsRemoveResult.FAILED
+        runGoogle({ googleClient().setMockMode(false) }) { ok ->
             if (ok) {
                 googleModeConfirmed = false
                 googleConfirmedFix = null
-                googlePendingFix = null
-                googleError = false
-                runCatching { mark(GOOGLE, false) }
-            } else googleError = true
+                googleFailure = false
+            }
+            val removed = ok && runCatching { mark(GOOGLE, false) }.isSuccess
+            googleRemoveFailed = !removed
+            googleRemoveRetryAt = if (removed) 0L else SystemClock.elapsedRealtime() + 5_000L
             true
         }
-        return GpsRemoveResult.PENDING
+        return if (googleRemoveFailed) GpsRemoveResult.FAILED else GpsRemoveResult.PENDING
     }
 
-    /** At most one fresh Google attempt every two seconds after a failure. */
-    private fun throttleGoogle() {
-        val now = SystemClock.elapsedRealtime()
-        check(now - googleLastAttemptMs >= 2_000L) { "Google mock retry throttled" }
-        googleLastAttemptMs = now
-    }
-
-    private fun enqueueGoogle(operation: () -> Task<Void>, done: (Boolean) -> Boolean) {
-        googleQueue.addLast {
-            val task = runCatching(operation).getOrElse {
-                // Surface a synchronous failure through the same callback path.
-                com.google.android.gms.tasks.Tasks.forException(Exception(it))
-            }
-            task.addOnCompleteListener { completed ->
-                val notify = done(completed.isSuccessful)
-                googleBusy = false
-                pumpGoogle()
-                if (notify) GpsSpoofing.requestRefresh()
-            }
-            task
-        }
-        pumpGoogle()
-    }
-
-    private fun pumpGoogle() {
-        if (googleBusy) return
-        val next = googleQueue.removeFirstOrNull() ?: return
+    private fun runGoogle(operation: () -> Task<Void>, done: (Boolean) -> Boolean) {
+        check(!googleBusy)
         googleBusy = true
-        next()
+        // Explicit Exception for the Google Tasks API, including synchronous errors.
+        val task = runCatching(operation).getOrElse {
+            com.google.android.gms.tasks.Tasks.forException(Exception(it))
+        }
+        task.addOnCompleteListener { completed ->
+            googleBusy = false
+            val notify = done(completed.isSuccessful)
+            if (notify || GpsSpoofing.state.value.status == GpsStatus.RESTORING ||
+                GpsSpoofing.state.value.status == GpsStatus.CLEANUP_REQUIRED)
+                GpsSpoofing.requestRefresh()
+        }
     }
 
     private companion object {

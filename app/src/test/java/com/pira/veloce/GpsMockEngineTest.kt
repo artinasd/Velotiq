@@ -90,16 +90,72 @@ class GpsMockEngineTest {
 
     @Test fun optionalFailureKeepsHealthyProvidersAndReportsDegraded() {
         val backend = Backend()
-        val engine = GpsMockEngine(backend)
+        var now = 0L
+        val engine = GpsMockEngine(backend) { now }
         backend.failInstall = "fused"
         assertEquals(GpsStatus.DEGRADED, engine.update(true, GpsConnection.VPN, target))
         assertEquals(setOf("gps", "network", "google"), backend.providers)
         // No rollback: healthy fixes stay, and the failed source is retried later.
         assertEquals(point, backend.fixes["gps"])
         backend.failInstall = null
-        repeat(10) { engine.update(true, GpsConnection.VPN, target) }
+        repeat(30) {
+            assertEquals(GpsStatus.DEGRADED, engine.update(true, GpsConnection.VPN, target))
+        }
+        now = 5_000L
         assertEquals(GpsStatus.ACTIVE, engine.update(true, GpsConnection.VPN, target))
         assertTrue("fused" in backend.providers)
+    }
+
+    @Test fun failedGoogleFixKeepsWarningThroughoutRetryUntilConfirmed() {
+        val backend = Backend()
+        var now = 0L
+        val engine = GpsMockEngine(backend) { now }
+        assertEquals(GpsStatus.ACTIVE, engine.update(true, GpsConnection.VPN, target))
+        backend.failInject = "google"
+        assertEquals(GpsStatus.DEGRADED, engine.update(true, GpsConnection.VPN, target))
+        backend.operations.clear()
+        repeat(20) {
+            assertEquals(GpsStatus.DEGRADED, engine.update(true, GpsConnection.VPN, target))
+        }
+        assertFalse("Google retried before cooldown", "inject:google" in backend.operations)
+        assertEquals(point, backend.fixes["gps"])
+        now = 5_000L
+        backend.failInject = null
+        backend.pendingInject = "google"
+        repeat(5) {
+            assertEquals(GpsStatus.DEGRADED, engine.update(true, GpsConnection.VPN, target))
+        }
+        backend.pendingInject = null
+        backend.failInject = "google"
+        assertEquals(GpsStatus.DEGRADED, engine.update(true, GpsConnection.VPN, target))
+        now += 5_000L
+        backend.failInject = null
+        backend.pendingInject = "google"
+        assertEquals(GpsStatus.DEGRADED, engine.update(true, GpsConnection.VPN, target))
+        backend.pendingInject = null
+        assertEquals(GpsStatus.ACTIVE, engine.update(true, GpsConnection.VPN, target))
+    }
+
+    @Test fun setupDoesNotSwitchBackToInstructionsDuringProviderRetries() {
+        for (status in listOf(GpsStatus.READY, GpsStatus.WAITING_EXIT, GpsStatus.SYNCING,
+            GpsStatus.ACTIVE, GpsStatus.DEGRADED, GpsStatus.ERROR, GpsStatus.PROXY_ONLY)) {
+            assertTrue(status.name, status.setupComplete)
+        }
+        assertFalse(GpsStatus.NEEDS_PERMISSION.setupComplete)
+        assertFalse(GpsStatus.LOCATION_OFF.setupComplete)
+    }
+
+    @Test fun reenableWaitsForPendingCleanupBeforeInstallingProviders() {
+        val backend = Backend()
+        val engine = GpsMockEngine(backend)
+        engine.update(true, GpsConnection.VPN, target)
+        backend.pendingRemove = "google"
+        assertEquals(GpsStatus.RESTORING, engine.update(false, GpsConnection.VPN, target))
+        backend.operations.clear()
+        assertEquals(GpsStatus.RESTORING, engine.update(true, GpsConnection.VPN, target))
+        assertTrue(backend.operations.all { it.startsWith("remove:") })
+        backend.pendingRemove = null
+        assertEquals(GpsStatus.ACTIVE, engine.update(true, GpsConnection.VPN, target))
     }
 
     @Test fun pendingGoogleFixReportsSyncingNotActive() {

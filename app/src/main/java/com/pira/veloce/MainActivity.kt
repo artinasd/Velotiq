@@ -122,7 +122,6 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun Veloce(vm: VeloceModel) {
     val ui by vm.ui.collectAsStateWithLifecycle()
-    val session by Tunnel.live.collectAsStateWithLifecycle()
     val c = LocalContext.current
     val accent = accentFor(ui.profile.policy.accent)
     val pastel = swatches.getOrElse(ui.profile.policy.accent) { swatches[0] }
@@ -399,7 +398,8 @@ fun Veloce(vm: VeloceModel) {
                             label = "Screen",
                         ) { index ->
                             when (index) {
-                                0 ->
+                                0 -> {
+                                    val session by Tunnel.live.collectAsStateWithLifecycle()
                                     Home(
                                         ui.profile,
                                         session,
@@ -438,6 +438,7 @@ fun Veloce(vm: VeloceModel) {
                                             }
                                         },
                                     )
+                                }
                                 1 ->
                                     Servers(
                                         ui,
@@ -491,7 +492,10 @@ fun Veloce(vm: VeloceModel) {
                                     }
                                 3 -> Settings(ui, vm) { showGps = true }
                                 4 -> Apps(ui, vm) { showApps = false }
-                                5 -> LogPage(ui.profile.policy, session) { showLogs = false }
+                                5 -> {
+                                    val session by Tunnel.live.collectAsStateWithLifecycle()
+                                    LogPage(ui.profile.policy, session) { showLogs = false }
+                                }
                                 6 -> GpsGuide { showGps = false }
                             }
                         }
