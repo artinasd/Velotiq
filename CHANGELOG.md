@@ -14,6 +14,13 @@ Versions follow [Semantic Versioning](https://semver.org).
 
 ---
 
+## Unreleased
+
+### Fixed
+- OpenVPN .ovpn import now reads the legacy `ncp-ciphers` list
+  (Windscribe and other providers) as `data_ciphers`, matching
+  Desktop; large `reneg-sec` values already imported on Android.
+
 ## [1.0.65] - 2026-12-27
 
 ### Added
