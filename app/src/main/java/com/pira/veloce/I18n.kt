@@ -367,6 +367,12 @@ private val Strings: Map<String, Lazy<Map<String, String>>> =
                 "Find an app or package" to "جست‌وجوی اپ یا پکیج",
                 " selected" to " انتخاب‌شده",
                 "Clear" to "پاک کردن",
+                "Export to clipboard" to "خروجی به کلیپ‌بورد",
+                "Import from clipboard" to "وارد کردن از کلیپ‌بورد",
+                "App list copied to clipboard." to "لیست اپ‌ها در کلیپ‌بورد کپی شد.",
+                "No app list on clipboard." to "لیست اپی در کلیپ‌بورد نیست.",
+                "Imported " to "وارد شد: ",
+                " apps" to " اپ",
                 "Warning" to "هشدار",
                 "Off" to "خاموش",
                 "On" to "روشن",
@@ -458,7 +464,7 @@ private val Strings: Map<String, Lazy<Map<String, String>>> =
                 "Local network access was denied. Disable LAN bypass or grant access to continue." to
                     "دسترسی به شبکه محلی رد شد. برای ادامه دور زدن LAN را غیرفعال کن یا دسترسی بده.",
                 "Stop Real Delay before connecting." to "قبل از اتصال، تأخیر واقعی را متوقف کن.",
-                "Unable to unlock your profiles. Check the device lock and restart Veloce." to
+                "Unable to unlock your profiles. Check the device lock and restart Arq." to
                     "باز کردن پروفایل‌ها ممکن نیست. قفل دستگاه را بررسی کن و ولوچه را دوباره راه بینداز.",
                 "Screen" to "صفحه",
                 "Use native routing?" to "از روتینگ بومی استفاده شود؟",
@@ -1211,6 +1217,12 @@ private val Strings: Map<String, Lazy<Map<String, String>>> =
                 "Find an app or package" to "ابحث عن تطبيق أو حزمة",
                 " selected" to " محدد",
                 "Clear" to "مسح",
+                "Export to clipboard" to "تصدير إلى الحافظة",
+                "Import from clipboard" to "استيراد من الحافظة",
+                "App list copied to clipboard." to "تم نسخ قائمة التطبيقات إلى الحافظة.",
+                "No app list on clipboard." to "لا توجد قائمة تطبيقات في الحافظة.",
+                "Imported " to "تم استيراد ",
+                " apps" to " تطبيق",
                 "Warning" to "تحذير",
                 "Off" to "إيقاف",
                 "On" to "تشغيل",
@@ -1302,8 +1314,8 @@ private val Strings: Map<String, Lazy<Map<String, String>>> =
                 "Local network access was denied. Disable LAN bypass or grant access to continue." to
                     "تم رفض الوصول إلى الشبكة المحلية. عطّل تجاوز LAN أو امنح الوصول للمتابعة.",
                 "Stop Real Delay before connecting." to "أوقف التأخير الحقيقي قبل الاتصال.",
-                "Unable to unlock your profiles. Check the device lock and restart Veloce." to
-                    "تعذر فتح ملفاتك الشخصية. تحقق من قفل الجهاز وأعد تشغيل Veloce.",
+                "Unable to unlock your profiles. Check the device lock and restart Arq." to
+                    "تعذر فتح ملفاتك الشخصية. تحقق من قفل الجهاز وأعد تشغيل Arq.",
                 "Screen" to "الشاشة",
                 "Use native routing?" to "استخدام التوجيه الأصلي؟",
                 "Unencrypted server link" to "رابط خادم غير مشفر",
@@ -2050,6 +2062,12 @@ private val Strings: Map<String, Lazy<Map<String, String>>> =
                 "Find an app or package" to "查找应用或软件包",
                 " selected" to " 已选择",
                 "Clear" to "清除",
+                "Export to clipboard" to "导出到剪贴板",
+                "Import from clipboard" to "从剪贴板导入",
+                "App list copied to clipboard." to "应用列表已复制到剪贴板。",
+                "No app list on clipboard." to "剪贴板中没有应用列表。",
+                "Imported " to "已导入 ",
+                " apps" to " 个应用",
                 "Warning" to "警告",
                 "Off" to "关",
                 "On" to "开",
@@ -2139,8 +2157,8 @@ private val Strings: Map<String, Lazy<Map<String, String>>> =
                 "Local network access was denied. Disable LAN bypass or grant access to continue." to
                     "本地网络访问被拒绝。请禁用 LAN 绕过或授予访问权限以继续。",
                 "Stop Real Delay before connecting." to "连接前请停止真实延迟测试。",
-                "Unable to unlock your profiles. Check the device lock and restart Veloce." to
-                    "无法解锁你的配置文件。请检查设备锁并重启 Veloce。",
+                "Unable to unlock your profiles. Check the device lock and restart Arq." to
+                    "无法解锁你的配置文件。请检查设备锁并重启 Arq。",
                 "Screen" to "屏幕",
                 "Use native routing?" to "使用原生路由？",
                 "Unencrypted server link" to "未加密的服务器链接",
@@ -2880,6 +2898,12 @@ private val Strings: Map<String, Lazy<Map<String, String>>> =
                 "Find an app or package" to "Найти приложение или пакет",
                 " selected" to " выбрано",
                 "Clear" to "Очистить",
+                "Export to clipboard" to "Экспорт в буфер обмена",
+                "Import from clipboard" to "Импорт из буфера обмена",
+                "App list copied to clipboard." to "Список приложений скопирован в буфер обмена.",
+                "No app list on clipboard." to "В буфере обмена нет списка приложений.",
+                "Imported " to "Импортировано приложений: ",
+                " apps" to "",
                 "Warning" to "Предупреждение",
                 "Off" to "Выкл",
                 "On" to "Вкл",
@@ -2972,8 +2996,8 @@ private val Strings: Map<String, Lazy<Map<String, String>>> =
                     "Доступ к локальной сети отклонён. Отключите обход LAN или предоставьте доступ, чтобы продолжить.",
                 "Stop Real Delay before connecting." to
                     "Остановите тест реальной задержки перед подключением.",
-                "Unable to unlock your profiles. Check the device lock and restart Veloce." to
-                    "Не удалось разблокировать профили. Проверьте блокировку устройства и перезапустите Veloce.",
+                "Unable to unlock your profiles. Check the device lock and restart Arq." to
+                    "Не удалось разблокировать профили. Проверьте блокировку устройства и перезапустите Arq.",
                 "Screen" to "Экран",
                 "Use native routing?" to "Использовать нативную маршрутизацию?",
                 "Unencrypted server link" to "Незашифрованная ссылка на сервер",
@@ -3727,6 +3751,12 @@ private val Strings: Map<String, Lazy<Map<String, String>>> =
                 "Find an app or package" to "App oder Paket suchen",
                 " selected" to " ausgewählt",
                 "Clear" to "Leeren",
+                "Export to clipboard" to "In Zwischenablage exportieren",
+                "Import from clipboard" to "Aus Zwischenablage importieren",
+                "App list copied to clipboard." to "App-Liste in Zwischenablage kopiert.",
+                "No app list on clipboard." to "Keine App-Liste in der Zwischenablage.",
+                "Imported " to "Importiert: ",
+                " apps" to " Apps",
                 "Warning" to "Warnung",
                 "Off" to "Aus",
                 "On" to "An",
@@ -3820,8 +3850,8 @@ private val Strings: Map<String, Lazy<Map<String, String>>> =
                     "Zugriff auf lokales Netzwerk wurde verweigert. Deaktiviere die LAN-Umgehung oder erteile Zugriff, um fortzufahren.",
                 "Stop Real Delay before connecting." to
                     "Stoppe die echte Verzögerung vor dem Verbinden.",
-                "Unable to unlock your profiles. Check the device lock and restart Veloce." to
-                    "Profile konnten nicht entsperrt werden. Prüfe die Gerätesperre und starte Veloce neu.",
+                "Unable to unlock your profiles. Check the device lock and restart Arq." to
+                    "Profile konnten nicht entsperrt werden. Prüfe die Gerätesperre und starte Arq neu.",
                 "Screen" to "Bildschirm",
                 "Use native routing?" to "Native Routing verwenden?",
                 "Unencrypted server link" to "Unverschlüsselter Server-Link",
@@ -4574,6 +4604,12 @@ private val Strings: Map<String, Lazy<Map<String, String>>> =
                 "Find an app or package" to "Uygulama veya paket bul",
                 " selected" to " seçildi",
                 "Clear" to "Temizle",
+                "Export to clipboard" to "Panoya aktar",
+                "Import from clipboard" to "Panodan içe aktar",
+                "App list copied to clipboard." to "Uygulama listesi panoya kopyalandı.",
+                "No app list on clipboard." to "Panoda uygulama listesi yok.",
+                "Imported " to "İçe aktarılan uygulama: ",
+                " apps" to "",
                 "Warning" to "Uyarı",
                 "Off" to "Kapalı",
                 "On" to "Açık",
@@ -4667,8 +4703,8 @@ private val Strings: Map<String, Lazy<Map<String, String>>> =
                     "Yerel ağ erişimi reddedildi. Devam etmek için LAN atlamayı devre dışı bırak veya erişim ver.",
                 "Stop Real Delay before connecting." to
                     "Bağlanmadan önce Gerçek Gecikme'yi durdur.",
-                "Unable to unlock your profiles. Check the device lock and restart Veloce." to
-                    "Profillerinin kilidi açılamıyor. Cihaz kilidini kontrol et ve Veloce'yi yeniden başlat.",
+                "Unable to unlock your profiles. Check the device lock and restart Arq." to
+                    "Profillerinin kilidi açılamıyor. Cihaz kilidini kontrol et ve Arq'yi yeniden başlat.",
                 "Screen" to "Ekran",
                 "Use native routing?" to "Yerel yönlendirme kullanılsın mı?",
                 "Unencrypted server link" to "Şifrelenmemiş sunucu bağlantısı",
@@ -5188,6 +5224,9 @@ fun trMessage(lang: String, text: String): String {
     }
     parts("""(\d+) excluded""")?.let { return it[1] + tr(lang, " excluded") }
     parts("""(\d+) selected""")?.let { return it[1] + tr(lang, " selected") }
+    parts("""Imported (\d+) apps""")?.let {
+        return tr(lang, "Imported ") + it[1] + tr(lang, " apps")
+    }
     parts("""Local import (\d+)""")?.let { return tr(lang, "Local import ") + it[1] }
     parts("""(\d+) servers in (\d+) sources""")?.let {
         return it[1] + tr(lang, " servers in ") + it[2] + tr(lang, " sources")

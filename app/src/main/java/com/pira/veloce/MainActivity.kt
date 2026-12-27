@@ -37,6 +37,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -96,6 +97,15 @@ val OnTint: Color get() = if (darkTheme) OnAccent else Color.White
 val tint: Color
     @Composable get() = MaterialTheme.colorScheme.primary
 
+/*
+ * Opaque blend of a colour over the card panel. Selected rows and
+ * tabs use this instead of a translucent accent wash: a see-through
+ * fill lets the row's own shadow show through the middle of the
+ * card, which reads as a glassy rectangle in the light theme.
+ */
+fun panelBlend(color: Color, fraction: Float): Color =
+    androidx.compose.ui.graphics.lerp(Panel, color, fraction)
+
 /** The single activity; hosts the whole Compose UI. */
 class MainActivity : ComponentActivity() {
     private val vm by viewModels<VeloceModel>()
@@ -103,8 +113,14 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        GpsSpoofing.initialize(this)
         if (savedInstanceState == null) acceptLink(intent)
         setContent { Veloce(vm) }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        GpsSpoofing.refresh()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -156,9 +172,11 @@ fun Veloce(vm: VeloceModel) {
     var showRouting by rememberSaveable { mutableStateOf(false) }
     var showApps by rememberSaveable { mutableStateOf(false) }
     var showLogs by rememberSaveable { mutableStateOf(false) }
+    var showGps by rememberSaveable { mutableStateOf(false) }
     val homeList = rememberLazyListState()
     val homeState = rememberSaveableStateHolder()
     fun showServers() {
+        showGps = false
         showApps = false
         showRouting = false
         showSettings = false
@@ -321,8 +339,9 @@ fun Veloce(vm: VeloceModel) {
         }
         lastImport = ui.imports
     }
-    BackHandler(enabled = showSettings || showRouting || showApps || showLogs) {
+    BackHandler(enabled = showSettings || showRouting || showApps || showLogs || showGps) {
         when {
+            showGps -> showGps = false
             showLogs -> showLogs = false
             showApps -> showApps = false
             showRouting -> showRouting = false
@@ -433,11 +452,36 @@ fun Veloce(vm: VeloceModel) {
                     .background(
                         Brush.verticalGradient(
                             if (darkTheme)
-                                listOf(Color(0xff101426), Ink, Color(0xff0a0c17))
-                            else listOf(Color(0xffeef2fa), Ink, Color(0xffe6ebf5))
+                                listOf(Color(0xff121830), Ink, Color(0xff090b16))
+                            else listOf(Color(0xfff2f5fc), Ink, Color(0xffe3eaf6))
                         )
                     )
             ) {
+                /*
+                 * Soft accent glows behind the content: the chosen
+                 * accent top-start, violet bottom-end. Static
+                 * gradients only, so they cost nothing per frame.
+                 */
+                Box(
+                    Modifier.fillMaxSize()
+                        .background(
+                            Brush.radialGradient(
+                                listOf(accent.copy(if (darkTheme) .16f else .20f), Color.Transparent),
+                                center = androidx.compose.ui.geometry.Offset(0f, 0f),
+                                radius = 900f,
+                            )
+                        )
+                )
+                Box(
+                    Modifier.fillMaxSize()
+                        .background(
+                            Brush.radialGradient(
+                                listOf(Violet.copy(if (darkTheme) .13f else .16f), Color.Transparent),
+                                center = androidx.compose.ui.geometry.Offset(1600f, 2800f),
+                                radius = 1000f,
+                            )
+                        )
+                )
                 if (ui.loading) {
                     CircularProgressIndicator(Modifier.align(Alignment.Center))
                     return@Box
@@ -446,7 +490,7 @@ fun Veloce(vm: VeloceModel) {
                     Text(
                         tr(
                             LocalLang.current,
-                            "Unable to unlock your profiles. Check the device lock and restart Veloce.",
+                            "Unable to unlock your profiles. Check the device lock and restart Arq.",
                         ),
                         Modifier.align(Alignment.Center).padding(28.dp),
                     )
@@ -460,6 +504,7 @@ fun Veloce(vm: VeloceModel) {
                         AnimatedContent(
                             targetState =
                                 when {
+                                    showGps -> 6
                                     showLogs -> 5
                                     showApps -> 4
                                     showRouting -> 2
@@ -517,9 +562,10 @@ fun Veloce(vm: VeloceModel) {
                                             }
                                         },
                                     ) {
-                                        val chosenSourceId = ui.profile.initialServerSourceId
-                                        val effectiveSourceId =
-                                            session.sourceId.ifBlank { chosenSourceId }
+                                        val connectedEntry =
+                                            remember(ui.profile, session.sourceId, session.id) {
+                                                ui.profile.findNode(session.sourceId, session.id)
+                                            }
                                         Home(
                                             ui.profile,
                                             session,
@@ -536,21 +582,13 @@ fun Veloce(vm: VeloceModel) {
                                             killSwitchOn = killSwitchOn,
                                             onKillSwitch = { killSwitchPrompt = true },
                                             connectingSince = connectingSince,
-                                            ping =
-                                                chosen?.takeIf {
-                                                    it.id == session.id &&
-                                                        !VpnProfiles.hasNoDelayTest(it)
-                                                }?.let { node ->
-                                                    if (effectiveSourceId.isNotEmpty())
-                                                        ui.ping[pingKey(effectiveSourceId, node.id)]
-                                                    else
-                                                        ui.profile.sources.firstNotNullOfOrNull { s ->
-                                                            ui.ping[pingKey(s.id, node.id)]
-                                                        }
-                                                },
+                                            ping = connectedEntry?.let { (source, node) ->
+                                                ui.ping[pingKey(source.id, node.id)]
+                                            },
                                             onPing = {
-                                                if (chosen != null && effectiveSourceId.isNotEmpty())
-                                                    vm.measureNode(effectiveSourceId, chosen)
+                                                connectedEntry?.let { (source, node) ->
+                                                    vm.measureNode(source.id, node)
+                                                }
                                             },
                                             onPower = {
                                                 when (session.phase) {
@@ -592,11 +630,16 @@ fun Veloce(vm: VeloceModel) {
                                         ui,
                                         vm,
                                         openRouting = { showRouting = true },
+                                        openGpsGuide = { showGps = true },
                                         onBack = { showSettings = false },
                                     )
                                 }
                                 4 -> Apps(ui, vm) { showApps = false }
-                                5 -> LogPage(ui.profile.policy, session) { showLogs = false }
+                                5 -> {
+                                    val session by Tunnel.live.collectAsStateWithLifecycle()
+                                    LogPage(ui.profile.policy, session) { showLogs = false }
+                                }
+                                6 -> GpsGuide { showGps = false }
                             }
                         }
                         if (ui.busy && ui.refreshModal == null)
@@ -846,10 +889,16 @@ fun Veloce(vm: VeloceModel) {
 @Composable
 fun Title(text: String, description: String, trailing: @Composable () -> Unit = {}) {
     Row(
-        Modifier.fillMaxWidth().padding(top = 20.dp, bottom = 18.dp),
+        Modifier.fillMaxWidth().padding(top = 22.dp, bottom = 18.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.weight(1f)) {
+        Box(
+            Modifier.width(5.dp)
+                .height(46.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(Brush.verticalGradient(listOf(tint, Violet)))
+        )
+        Column(Modifier.weight(1f).padding(start = 14.dp)) {
             Text(
                 tr(LocalLang.current, text),
                 fontSize = 30.sp,
@@ -871,15 +920,26 @@ fun Title(text: String, description: String, trailing: @Composable () -> Unit = 
 
 /** The rounded card container used across screens. */
 @Composable
-fun CardBox(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+fun CardBox(
+    modifier: Modifier = Modifier,
+    padding: androidx.compose.ui.unit.Dp = 18.dp,
+    spacing: androidx.compose.ui.unit.Dp = 12.dp,
+    content: @Composable ColumnScope.() -> Unit,
+) {
     Column(
         modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(23.dp))
-            .background(Panel)
-            .border(1.dp, Line, RoundedCornerShape(23.dp))
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .shadow(10.dp, RoundedCornerShape(26.dp), clip = false)
+            .clip(RoundedCornerShape(26.dp))
+            .background(
+                Brush.verticalGradient(
+                    if (darkTheme) listOf(Color(0xff181d30), Panel)
+                    else listOf(Color.White, Color(0xfff6f8fd))
+                )
+            )
+            .border(1.dp, Line, RoundedCornerShape(26.dp))
+            .padding(padding),
+        verticalArrangement = Arrangement.spacedBy(spacing),
         content = content,
     )
 }
@@ -887,14 +947,23 @@ fun CardBox(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -
 /** A small section label above a card or field. */
 @Composable
 fun Label(name: String) {
-    Text(
-        tr(LocalLang.current, name).uppercase(),
-        color = tint,
-        fontSize = 11.sp,
-        fontWeight = FontWeight.Bold,
-        letterSpacing = if (langOf(LocalLang.current).rtl) 0.sp else 1.6.sp,
-        modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
-    )
+    Row(
+        Modifier.padding(top = 6.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        Box(
+            Modifier.size(6.dp)
+                .background(Brush.linearGradient(listOf(tint, Violet)), CircleShape)
+        )
+        Text(
+            tr(LocalLang.current, name).uppercase(),
+            color = tint,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = if (langOf(LocalLang.current).rtl) 0.sp else 1.6.sp,
+        )
+    }
 }
 
 /** A round icon button with a content description. */
@@ -904,7 +973,16 @@ fun RoundIcon(image: ImageVector, description: String, onClick: () -> Unit, enab
         onClick = onClick,
         enabled = enabled,
         modifier =
-            Modifier.size(48.dp).clip(CircleShape).background(Panel).border(1.dp, Line, CircleShape),
+            Modifier.size(48.dp)
+                .shadow(10.dp, CircleShape, clip = false)
+                .clip(CircleShape)
+                .background(
+                    Brush.verticalGradient(
+                        if (darkTheme) listOf(Color(0xff1d233c), Panel)
+                        else listOf(Color.White, Color(0xffeef2fa))
+                    )
+                )
+                .border(1.dp, Line, CircleShape),
     ) {
         Icon(image, tr(LocalLang.current, description), tint = if (enabled) Ice else Mist)
     }

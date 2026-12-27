@@ -90,6 +90,7 @@ data class Session(
     val exit: ExitLocation? = null,
     val disconnectNote: String? = null,
     val sourceId: String = "",
+    val vpn: Boolean = true,
 )
 
 /** Starts/stops the tunnel service and publishes Session state. */
@@ -115,6 +116,7 @@ object Tunnel {
         wakeRecoveryRequested = true
     }
 
+    @Synchronized
     fun launch(c: Context) {
         if (live.value.phase != Phase.OFF) return
         revokeGuard.reset()
@@ -130,6 +132,7 @@ object Tunnel {
                 ConnectionLog.recordLaunchFailure(c, it)
                 live.value = Session(problem = StopReason.LAUNCH_FAILED.uiSummary())
             }
+        QuickToggle.refresh(c)
     }
 
     fun requestFailover(c: Context, failedRef: ServerRef, failedName: String, reason: String) {
@@ -156,25 +159,39 @@ object Tunnel {
         return wasPending
     }
 
+    @Synchronized
     fun stop(c: Context, reason: StopReason = StopReason.USER_HOME) {
         if (reason in setOf(
                 StopReason.USER_HOME,
                 StopReason.USER_HOME_CANCEL,
                 StopReason.USER_NOTIFICATION,
                 StopReason.USER_NOTIFICATION_CANCEL,
+                StopReason.USER_QUICK_CONTROL,
+                StopReason.USER_QUICK_CONTROL_CANCEL,
                 StopReason.SERVER_DELETED,
             )
         ) {
             revokeGuard.reset()
             autoSwitchGuard.cancelAll()
         }
-        if (live.value.phase == Phase.OFF) return
-        ExitLocations.clearLookup()
-        c.startService(
-            Intent(c, TunnelService::class.java)
-                .setAction(STOP)
-                .putExtra(EXTRA_REASON, reason.code)
-        )
+        val previous = live.value
+        if (previous.phase == Phase.OFF) return
+        // The service still needs STARTING to identify and cancel an in-flight connection.
+        val stopping = previous.copy(phase = Phase.STOPPING, exit = null)
+        val published = previous.phase == Phase.ON && live.compareAndSet(previous, stopping)
+        runCatching {
+            c.startService(
+                Intent(c, TunnelService::class.java)
+                    .setAction(STOP)
+                    .putExtra(EXTRA_REASON, reason.code)
+            )
+        }.onSuccess {
+            ExitLocations.clearLookup()
+        }.onFailure {
+            if (published) live.compareAndSet(stopping, previous)
+            TunnelLogs.event("error", "Android rejected the disconnect request.")
+        }
+        QuickToggle.refresh(c)
     }
 
     fun reconnect(c: Context, reason: StopReason = StopReason.RECONNECT_SERVER_SWITCH) {
@@ -236,6 +253,7 @@ class TunnelService : VpnService(), CorePlatform {
     override fun onCreate() {
         super.onCreate()
         ConnectionLog.installCrashHandler(this)
+        GpsSpoofing.attachService(this)
     }
 
     private fun notifyState(message: String) {
@@ -378,6 +396,7 @@ class TunnelService : VpnService(), CorePlatform {
                     when (rawReason) {
                         StopReason.USER_HOME -> StopReason.USER_HOME_CANCEL
                         StopReason.USER_NOTIFICATION -> StopReason.USER_NOTIFICATION_CANCEL
+                        StopReason.USER_QUICK_CONTROL -> StopReason.USER_QUICK_CONTROL_CANCEL
                         else -> rawReason
                     }
                 } else rawReason
@@ -425,6 +444,7 @@ class TunnelService : VpnService(), CorePlatform {
         ExitLocations.clearLookup()
         AetherRuntime.resetConnectCancel()
         Tunnel.live.value = Session(Phase.STARTING)
+        QuickToggle.refresh(this)
         worker.execute {
             try {
                 when (trigger) {
@@ -541,6 +561,7 @@ class TunnelService : VpnService(), CorePlatform {
             synchronized(this) {
                 check(isCurrentAttempt(attempt)) { "Connection cancelled" }
                 Tunnel.live.value = Session(Phase.STARTING, id = selected.id, sourceId = activeSourceId)
+                QuickToggle.refresh(this)
                 notifyState(
                     if (plan.child == ChainChild.PSIPHON ||
                         plan.child == ChainChild.PSIPHON_AETHER
@@ -743,6 +764,7 @@ class TunnelService : VpnService(), CorePlatform {
                     overrideNote
                         ?: if (isRecovery) "Connection stabilized (auto-recovered)." else null,
                 sourceId = activeSourceId,
+                vpn = !proxyMode,
             )
         connectedAt = connected.started
         val connectMs = (connectedAt - connectStartedAt).coerceAtLeast(0L)
@@ -772,6 +794,8 @@ class TunnelService : VpnService(), CorePlatform {
             )
         }
         Tunnel.live.value = connected
+        QuickToggle.refresh(this)
+        GpsSpoofing.requestRefresh()
         TunnelLogs.event("info", "Tunnel ready")
         ExitLocations.startFor(connected, port)
         notifyState(
@@ -1013,6 +1037,8 @@ class TunnelService : VpnService(), CorePlatform {
             sourceId = retryRef.sourceId,
             disconnectNote = "Stabilizing connection…",
         )
+        QuickToggle.refresh(this)
+        GpsSpoofing.requestRefresh()
         worker.execute {
             stopTunnelOnWorker()
             ExitLocations.clearLookup()
@@ -1162,6 +1188,8 @@ class TunnelService : VpnService(), CorePlatform {
                     sourceId = altSource.id,
                     disconnectNote = "Switching to ${altNode.name}…",
                 )
+                QuickToggle.refresh(this)
+                GpsSpoofing.requestRefresh()
                 notifyState("Switching to ${altNode.name}…")
                 if (ending || cancelled || !Tunnel.autoSwitchGuard.isStillValid(token)) {
                     ConnectionLog.recordEvent(this, "FAILOVER_CANCELLED_BY_LOCK", "before_vault_write=true")
@@ -1282,6 +1310,8 @@ class TunnelService : VpnService(), CorePlatform {
         )
         ExitLocations.clearLookup()
         Tunnel.live.value = Session(Phase.STOPPING)
+        QuickToggle.refresh(this)
+        GpsSpoofing.requestRefresh()
         worker.execute {
             stopTunnelOnWorker()
             running = false
@@ -1311,6 +1341,7 @@ class TunnelService : VpnService(), CorePlatform {
                             problem = if (cancelled && reason != StopReason.SERVICE_DESTROYED) null else finalProblem,
                             disconnectNote = uiNote,
                         )
+                        QuickToggle.refresh(this)
                     }
                     if (!destroyed) stopSelfResult(startId)
                 }
@@ -1388,6 +1419,8 @@ class TunnelService : VpnService(), CorePlatform {
             disconnectNote = "Stabilizing connection…",
             sourceId = activeSourceId,
         )
+        QuickToggle.refresh(this)
+        GpsSpoofing.requestRefresh()
         worker.execute {
             stopTunnelOnWorker()
             ExitLocations.clearLookup()
@@ -1524,6 +1557,7 @@ class TunnelService : VpnService(), CorePlatform {
     }
 
     override fun onDestroy() {
+        GpsSpoofing.detachService(this)
         destroyed = true
         restartRequested = false
         if (!ending && (starting || running || recovering || failingOver)) {

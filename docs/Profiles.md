@@ -6,7 +6,7 @@
 
 | Input | Where to enter it | How Veloce treats it |
 | --- | --- | --- |
-| HTTP or HTTPS subscription | Servers → + → URL | Fetches a list after review. HTTP requires additional consent. A URL may contain a port, path and query. |
+| HTTP or HTTPS subscription | Servers → + → URL | Fetches a list after review. HTTP requires additional consent. A URL may contain a port, path and query; a trailing `#label` fragment (as many providers append, e.g. `.../sub.txt#(Provider.t.me)`, or a bare `#`) is accepted and ignored — the fragment is never sent to the server and the stored URL is kept without it. |
 | One URI or many lines | Text or File | Parses individual connections. Lines starting with # or // are ignored. |
 | Standard or URL-safe Base64 | Text or File | Decodes padded or unpadded data and up to three outer layers. |
 | JSON, JSON array, JSON Lines | Text or File | Reads individual servers or recognized containers. |

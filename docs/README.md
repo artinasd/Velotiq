@@ -26,7 +26,8 @@ jump straight to the guide you need.
 | [Profiles and subscriptions](Profiles.md) | Every import format, protocol coverage, manual servers, deep links |
 | [Region Routing](Region-Routing.md) | Iran, China, Russia, Afghanistan, Indonesia, Turkey, Brazil and Other regions; Off / Automatic / Custom modes, GeoSite and GeoIP lists, local DNS for regional domains |
 | [DNS](DNS.md) | Resolver, bootstrap DNS, FakeDNS, direct DNS and IP strategy |
-| [Per-App Proxy](Per-App-Proxy.md) | All / Exclude / Only modes and the app selection list |
+| [Per-App Proxy](Per-App-Proxy.md) | All / Exclude / Only modes, the app selection list and clipboard export/import |
+| [GPS Spoofing](GPS-Spoofing.md) | Optional Android mock location, setup, permissions and limitations |
 | [FAQ](FAQ.md) | Common problems and quick answers |
 
 ## Developer guides

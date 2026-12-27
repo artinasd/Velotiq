@@ -24,6 +24,7 @@ data class ExitLocation(
     val countryCode: String, // ISO 3166-1 alpha-2, uppercase
     val city: String,
     val region: String,
+    val coordinates: GpsCoordinates? = null,
 ) {
     // "City, Country" (parts omitted when unknown).
     val label: String
@@ -42,16 +43,6 @@ data class ExitLocation(
                     .joinToString("")
             else ""
 }
-
-/**
- * Identity of one live connection for the exit lookup: the
- * selected profile plus when this connection reached ON. A
- * server/profile/chain/mode change reconnects, so it gets a new
- * [started] (and usually a new [nodeId]); switching tabs, opening
- * the server list and background/foreground keep the same key,
- * so they must never trigger a new lookup.
- */
-data class ExitConnectionKey(val nodeId: String, val started: Long)
 
 /**
  * Once-per-connection guard for the exit lookup. [begin] returns
@@ -178,8 +169,10 @@ object ExitLocations {
                 current.id != key.nodeId ||
                 current.started != key.started)
                 return false
-            if (Tunnel.live.compareAndSet(current, current.copy(exit = found)))
+            if (Tunnel.live.compareAndSet(current, current.copy(exit = found))) {
+                GpsSpoofing.requestRefresh()
                 return true
+            }
         }
     }
 
@@ -193,8 +186,9 @@ object ExitLocations {
      * lookup services reject bare clients.
      *
      * Both providers race in parallel with a 10-second cap each
-     * and the first answer wins: sequentially, one hung provider
-     * ate 15s and the fallback another 15s, so a single attempt
+     * and the first coordinate-bearing answer wins, falling back to
+     * a country-only answer. Sequentially, one hung provider ate 15s
+     * and the fallback another 15s, so a single attempt
      * could burn 30s of the five-try schedule over Tor and the
      * flag arrived a minute late or never. freeipapi is asked at
      * its redirect target directly, saving a Tor round trip.
@@ -231,15 +225,17 @@ object ExitLocations {
             val done = ExecutorCompletionService<ExitLocation?>(pool)
             for ((call, parse) in calls)
                 done.submit(Callable { fetch(call, parse) })
+            var fallback: ExitLocation? = null
             repeat(calls.size) {
                 val found =
                     runCatching {
                             done.poll(12, TimeUnit.SECONDS)?.get()
                         }
                         .getOrNull()
-                if (found != null) return found
+                if (found?.coordinates != null) return found
+                if (found != null && fallback == null) fallback = found
             }
-            return null
+            return fallback
         } finally {
             calls.forEach { (call, _) -> call.cancel() }
             pool.shutdownNow()
@@ -269,6 +265,7 @@ object ExitLocations {
             countryCode = code,
             city = j.optString("city"),
             region = j.optString("region"),
+            coordinates = GpsCoordinates.from(j.optDouble("latitude"), j.optDouble("longitude")),
         )
     }
 
@@ -285,6 +282,7 @@ object ExitLocations {
             countryCode = code,
             city = j.optString("cityName"),
             region = j.optString("regionName"),
+            coordinates = GpsCoordinates.from(j.optDouble("latitude"), j.optDouble("longitude")),
         )
     }
 }

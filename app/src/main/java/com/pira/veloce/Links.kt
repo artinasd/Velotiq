@@ -18,7 +18,7 @@ data class Incoming(val url: String, val name: String = "")
 /** A downloaded subscription and its optional provider title. */
 internal data class SubscriptionFeed(val body: String, val title: String?)
 
-/** Validates and parses subscription / veloce:// links. */
+/** Validates subscriptions and parses Arq links and legacy Veloce links. */
 object Subscriptions {
     private val titleComment = Regex(
         """^[ \t]*(?:#|//)[ \t]*profile-title[ \t]*:[ \t]*([^\r\n]*)(?:\r\n|\n|\r|$)""",
@@ -54,12 +54,23 @@ object Subscriptions {
 
     fun checked(raw: String): HttpUrl {
         val text = raw.trim()
-        require(text.length in 1..8192 && text.none { it.isISOControl() || it == '\\' })
+        require(
+            text.length in 1..8192 &&
+                text.none { it.isISOControl() } &&
+                text.substringBefore('#').none { it == '\\' }
+        )
         require(text.startsWith("http://", true) || text.startsWith("https://", true))
         val u = requireNotNull(text.toHttpUrlOrNull())
-        require(u.username.isEmpty() && u.password.isEmpty() && u.fragment == null)
+        require(u.username.isEmpty() && u.password.isEmpty())
         require(u.host.isNotBlank() && u.port in 1..65535)
-        return u
+        /*
+         * Providers often append a label after '#', as in
+         * ".../sub.txt#(Provider.t.me)" or a bare trailing '#'.
+         * A fragment is client-side only and is never sent to the
+         * server, so accept the link and store and fetch it
+         * without the fragment instead of rejecting it.
+         */
+        return u.newBuilder().fragment(null).build()
     }
 
     /** Parse a clipboard or QR payload into a validated subscription link, or null. */
@@ -75,8 +86,13 @@ object Subscriptions {
 
     fun read(text: String): Incoming? =
         runCatching {
-                require(text.length <= 25000 && text.startsWith("veloce://", true))
-                val tail = text.substring(9)
+                require(text.length <= 25000)
+                val prefixLength = when {
+                    text.startsWith("arq://", true) -> "arq://".length
+                    text.startsWith("veloce://", true) -> "veloce://".length
+                    else -> error("Unsupported subscription link")
+                }
+                val tail = text.substring(prefixLength)
                 val decoded =
                     when {
                         tail.startsWith("http://", true) || tail.startsWith("https://", true) ->
@@ -124,17 +140,17 @@ object Subscriptions {
 
     fun create(url: String, name: String): String {
         fun encode(s: String) = URLEncoder.encode(s, "UTF-8").replace("+", "%20")
-        return "veloce://import?url=" +
+        return "arq://import?url=" +
             encode(checked(url).toString()) +
             "&name=" +
             encode(name.take(60))
     }
 }
 
-/** Checks GitHub Releases for a newer Veloce version. */
+/** Checks the fork's GitHub Releases for a newer Arq version. */
 object Releases {
-    const val API = "https://api.github.com/repos/frank-vpl/veloce/releases/latest"
-    const val REPO = "https://github.com/frank-vpl/veloce"
+    const val API = "https://api.github.com/repos/artinasd/Velotiq/releases/latest"
+    const val REPO = "https://github.com/artinasd/Velotiq"
     const val URL = "$REPO/releases/latest"
     private val version =
         Regex("""^[vV]?([0-9]{1,9})\.([0-9]{1,9})(?:\.([0-9]{1,9}))?(?:\+[A-Za-z0-9.-]+)?$""")

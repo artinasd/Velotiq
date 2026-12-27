@@ -167,4 +167,26 @@ class ExitLocationTest {
         assertEquals(connected.started, withExit.started)
         assertEquals(connected.id, withExit.id)
     }
+
+    @Test
+    fun ipGeolocationParsersProvideValidatedCoordinatesWithoutRealLocation() {
+        val first = ExitLocations.parseIpWho(org.json.JSONObject(
+            """{"success":true,"ip":"192.0.2.1","country":"Germany","country_code":"DE","latitude":52.52,"longitude":13.405}"""
+        ))
+        assertEquals(GpsCoordinates.from(52.52, 13.405), first?.coordinates)
+        val second = ExitLocations.parseFreeIpApi(org.json.JSONObject(
+            """{"ipAddress":"192.0.2.2","countryName":"Japan","countryCode":"JP","latitude":"35.68","longitude":"139.69"}"""
+        ))
+        assertEquals(GpsCoordinates.from(35.68, 139.69), second?.coordinates)
+        val invalid = ExitLocations.parseIpWho(org.json.JSONObject(
+            """{"success":true,"country_code":"DE","latitude":100,"longitude":13.4}"""
+        ))
+        assertNotNull(invalid)
+        assertNull(invalid?.coordinates)
+        val missing = ExitLocations.parseFreeIpApi(org.json.JSONObject(
+            """{"countryCode":"JP","longitude":139.69}"""
+        ))
+        assertNotNull(missing)
+        assertNull(missing?.coordinates)
+    }
 }

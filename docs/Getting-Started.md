@@ -142,5 +142,6 @@ automatically with the new server — no need to disconnect first.
 
 - [Region Routing](Region-Routing.md) — keep your region's sites direct (Iran, China, Russia, Afghanistan, Indonesia, Turkey, Brazil, Other)
 - [Per-App Proxy](Per-App-Proxy.md) — choose which apps use the tunnel
+- Quick Settings tile & home-screen widget — add the Veloce tile from the Quick Settings edit screen or the widget from the home-screen picker; a tap connects/disconnects the selected server, and opens the app instead when a permission, credential or warning screen has to come first
 - [DNS](DNS.md) — resolver and FakeDNS options
 - [FAQ](FAQ.md) — if something does not load

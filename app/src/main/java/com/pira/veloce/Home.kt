@@ -20,6 +20,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -336,7 +337,7 @@ fun Home(
     val status =
         when (phase) {
             Phase.ON ->
-                if (p.policy.serviceMode == "proxy") "Proxy active"
+                if (!session.vpn) "Proxy active"
                 else "Tunnel active"
             Phase.STARTING ->
                 when {
@@ -441,9 +442,11 @@ fun Home(
                  * text. The power button itself still
                  * disconnects, with the same accessibility label.
                  */
-                val showPing =
-                    active && node != null && session.id == node.id &&
-                        !VpnProfiles.hasNoDelayTest(node)
+                val showPing = active && remember(p, session.sourceId, session.id) {
+                    p.findNode(session.sourceId, session.id)?.second?.let {
+                        !VpnProfiles.hasNoDelayTest(it)
+                    } == true
+                }
                 if (!showPing)
                     Text(
                         tr(lang, action),
@@ -456,7 +459,10 @@ fun Home(
                         ping?.label?.let { trMessage(lang, it) }
                             ?: tr(lang, "Testing…")
                     Row(
-                        Modifier.clip(RoundedCornerShape(999.dp))
+                        Modifier.shadow(8.dp, RoundedCornerShape(999.dp), clip = false)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(panelBlend(tint, .12f))
+                            .border(1.dp, tint.copy(.45f), RoundedCornerShape(999.dp))
                             .clickable(
                                 enabled = !busy && ping?.busy != true,
                                 role = Role.Button,

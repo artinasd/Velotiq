@@ -18,6 +18,7 @@ class LinksTest {
                 "http://[2001:db8::3]:8090/a",
             )) {
             val link = Subscriptions.create(url, "Iran + EU")
+            assertTrue(link.startsWith("arq://import?"))
             val got = Subscriptions.read(link)!!
             assertEquals(Subscriptions.checked(url).toString(), got.url)
             assertEquals("Iran + EU", got.name)
@@ -39,6 +40,10 @@ class LinksTest {
             Subscriptions.quickImport("http://192.168.1.9:8080/sub"),
         )
         assertEquals(
+            Incoming("https://example.org/sub"),
+            Subscriptions.quickImport("veloce://https://example.org/sub#label"),
+        )
+        assertEquals(
             Incoming("https://example.org/sub", "Iran + EU"),
             Subscriptions.quickImport(Subscriptions.create("https://example.org/sub", "Iran + EU")),
         )
@@ -50,10 +55,36 @@ class LinksTest {
                 "vless://uuid@example.org:443#test",
                 "file:///etc/hosts",
                 "https://u:p@example.org/sub",
-                "https://example.org/sub#frag",
             )) {
             assertNull(Subscriptions.quickImport(bad))
         }
+    }
+
+    @Test
+    fun subscriptionFragmentIsStripped() {
+        // Providers append labels after '#'; the fragment is never
+        // sent to the server, so the link imports without it.
+        assertEquals(
+            "https://example.org/sub.txt",
+            Subscriptions.checked("https://example.org/sub.txt#(Provider.t.me)").toString(),
+        )
+        assertEquals(
+            "https://example.org/sub.txt",
+            Subscriptions.checked("https://example.org/sub.txt#").toString(),
+        )
+        assertEquals(
+            "https://example.org/sub.txt?x=1",
+            Subscriptions.checked("https://example.org/sub.txt?x=1#name").toString(),
+        )
+        assertEquals(
+            "https://example.org/sub.txt",
+            Subscriptions.read("veloce://https://example.org/sub.txt#(Provider)")?.url,
+        )
+        assertEquals(
+            "https://example.org/sub.txt",
+            Subscriptions.read(Subscriptions.create("https://example.org/sub.txt#name", "N"))
+                ?.url,
+        )
     }
 
     @Test

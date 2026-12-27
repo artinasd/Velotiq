@@ -24,6 +24,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
@@ -43,14 +44,29 @@ import kotlinx.coroutines.withContext
 
 /** A labelled text input row. */
 @Composable
-fun Input(value: String, onChange: (String) -> Unit, label: String) {
+fun Input(
+    value: String,
+    onChange: (String) -> Unit,
+    label: String,
+    compact: Boolean = false,
+) {
     OutlinedTextField(
         value,
         onChange,
-        modifier = Modifier.fillMaxWidth(),
+        modifier =
+            Modifier.fillMaxWidth()
+                .then(if (compact) Modifier.height(52.dp) else Modifier),
         singleLine = true,
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(18.dp),
         label = { Text(tr(LocalLang.current, label)) },
+        colors =
+            OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = tint,
+                focusedLabelColor = tint,
+                unfocusedBorderColor = Line,
+                focusedContainerColor = Ink.copy(.55f),
+                unfocusedContainerColor = Ink.copy(.55f),
+            ),
     )
 }
 
@@ -69,7 +85,21 @@ fun Choices(options: List<String>, index: Int, onChoice: (Int) -> Unit) {
             Box(
                 Modifier.weight(1f)
                     .clip(RoundedCornerShape(13.dp))
-                    .background(if (selected) tint.copy(.16f) else Color.Transparent)
+                    .background(
+                        if (selected)
+                            Brush.horizontalGradient(
+                                listOf(tint.copy(.24f), Violet.copy(.18f))
+                            )
+                        else
+                            Brush.horizontalGradient(
+                                listOf(Color.Transparent, Color.Transparent)
+                            )
+                    )
+                    .then(
+                        if (selected)
+                            Modifier.border(1.dp, tint.copy(.45f), RoundedCornerShape(13.dp))
+                        else Modifier
+                    )
                     .clickable(role = Role.RadioButton) { onChoice(i) }
                     .heightIn(min = 44.dp)
                     .padding(vertical = 4.dp, horizontal = 2.dp),
@@ -92,7 +122,10 @@ fun Choices(options: List<String>, index: Int, onChoice: (Int) -> Unit) {
 @Composable
 fun Toggle(name: String, detail: String, enabled: Boolean, set: (Boolean) -> Unit) {
     Row(
-        Modifier.fillMaxWidth().clickable(role = Role.Switch) { set(!enabled) },
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(role = Role.Switch) { set(!enabled) }
+            .padding(vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f).padding(end = 12.dp)) {
@@ -147,6 +180,7 @@ private fun Save(ui: ScreenState, changed: Boolean, action: () -> Unit) {
 /** The Routing screen: region routing, rules, LAN sharing. */
 @Composable
 fun Routing(ui: ScreenState, vm: VeloceModel, openApps: () -> Unit, onBack: () -> Unit) {
+    val context = LocalContext.current
     val p = ui.profile.policy
     var d by remember(p) { mutableStateOf(p) }
     val closeRouting = { if (d != p) vm.save(d, onBack) else onBack() }
@@ -312,6 +346,7 @@ fun Routing(ui: ScreenState, vm: VeloceModel, openApps: () -> Unit, onBack: () -
         }
         LanShareCard(d) { d = it }
         Save(ui, d != p) {
+            GpsSpoofing.setEnabled(context, false)
             // Reset saves the default explicitly right away (queued
             // behind any in-flight autosave), never only via the
             // debounce effect.
@@ -327,96 +362,221 @@ fun Routing(ui: ScreenState, vm: VeloceModel, openApps: () -> Unit, onBack: () -
 /** Per-app proxy picker: which apps use the tunnel. */
 @Composable
 fun Apps(ui: ScreenState, vm: VeloceModel, close: () -> Unit) {
+    val context = LocalContext.current
+    val lang = LocalLang.current
     val p = ui.profile.policy
     var mode by remember(p) { mutableStateOf(p.mode) }
     var picked by remember(p) { mutableStateOf(p.packages) }
     var query by remember { mutableStateOf("") }
     val modes = listOf("all", "except", "only")
     val apps =
-        remember(ui.apps, query, p.packages) {
+        remember(ui.apps, query, picked) {
             val installed = ui.apps.orEmpty()
-            val missing = p.packages - installed.map { it.id }.toSet()
+            val missing = picked - installed.map { it.id }.toSet()
             (missing.map { Installed(it, "Unavailable app") } + installed).filter {
                 it.label.contains(query, true) || it.id.contains(query, true)
             }
         }
     Column(
-        Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = close) {
-                Icon(Icons.Outlined.ArrowBack, tr(LocalLang.current, "Back"))
+                Icon(Icons.Outlined.ArrowBack, tr(lang, "Back"))
             }
-            Text(tr(LocalLang.current, "App selection"), fontSize = 22.sp, modifier = Modifier.weight(1f))
-            TextButton(
+            Text(
+                tr(lang, "App selection"),
+                fontSize = 22.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+            )
+            Button(
                 onClick = { vm.save(p.copy(mode = mode, packages = picked), close) },
                 enabled = !ui.busy && (mode != "only" || picked.isNotEmpty()),
+                shape = RoundedCornerShape(999.dp),
             ) {
-                Text(tr(LocalLang.current, "Save"))
+                Text(tr(lang, "Save"))
             }
         }
         Choices(listOf("All", "Exclude", "Only"), modes.indexOf(mode)) { mode = modes[it] }
-        Text(
-            tr(
-                LocalLang.current,
-                when (mode) {
-                    "except" -> "Selected apps bypass the VPN. Other apps use the tunnel."
-                    "only" -> "Only selected apps use the VPN. All others connect directly."
-                    else ->
-                        "Every eligible app uses the tunnel. Veloce stays outside it to reach your provider."
-                },
-            ),
-            color = Mist,
-            fontSize = 14.sp,
-            lineHeight = 20.sp,
-        )
-        if (mode != "all") {
-            Input(query, { query = it }, "Find an app or package")
+        CardBox(padding = 12.dp, spacing = 8.dp) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.size(30.dp)
+                        .background(tint.copy(.12f), CircleShape)
+                        .border(1.dp, tint.copy(.35f), CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        when (mode) {
+                            "except" -> Icons.Outlined.Block
+                            "only" -> Icons.Outlined.FilterAlt
+                            else -> Icons.Outlined.Public
+                        },
+                        null,
+                        tint = tint,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
                 Text(
-                    picked.size.toString() + tr(LocalLang.current, " selected"),
-                    color = tint,
-                    modifier = Modifier.weight(1f),
+                    tr(
+                        lang,
+                        when (mode) {
+                            "except" -> "Selected apps bypass the VPN. Other apps use the tunnel."
+                            "only" -> "Only selected apps use the VPN. All others connect directly."
+                            else ->
+                                "Every eligible app uses the tunnel. Veloce stays outside it to reach your provider."
+                        },
+                    ),
+                    color = Mist,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    modifier = Modifier.weight(1f).padding(start = 10.dp),
                 )
-                TextButton(onClick = { picked = emptySet() }) { Text(tr(LocalLang.current, "Clear")) }
+            }
+            /*
+             * Clipboard backup/restore of the selection, in the
+             * format v2rayNG and the other V2Ray clients use, so
+             * the list moves between apps and phones (issue #4).
+             * Import replaces the selection on screen; nothing is
+             * stored until Save.
+             */
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedButton(
+                    onClick = {
+                        val clipboard =
+                            context.getSystemService(ClipboardManager::class.java)
+                        clipboard?.setPrimaryClip(
+                            ClipData.newPlainText(
+                                "Arq per-app proxy",
+                                PerAppClipboard.format(mode, picked),
+                            )
+                        )
+                        vm.message("App list copied to clipboard.")
+                    },
+                    modifier = Modifier.weight(1f).height(40.dp),
+                    shape = RoundedCornerShape(13.dp),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                ) {
+                    Icon(Icons.Outlined.ContentCopy, null, Modifier.size(15.dp))
+                    Text(
+                        tr(lang, "Export to clipboard"),
+                        modifier = Modifier.padding(start = 5.dp),
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                    )
+                }
+                OutlinedButton(
+                    onClick = {
+                        val text =
+                            context
+                                .getSystemService(ClipboardManager::class.java)
+                                ?.primaryClip
+                                ?.takeIf { it.itemCount > 0 }
+                                ?.getItemAt(0)
+                                ?.coerceToText(context)
+                                ?.toString()
+                                .orEmpty()
+                        val imported = PerAppClipboard.parse(text)
+                        if (imported == null) {
+                            vm.message("No app list on clipboard.")
+                        } else {
+                            picked = imported.packages
+                            mode = imported.mode ?: if (mode == "all") "only" else mode
+                            vm.message("Imported " + imported.packages.size + " apps")
+                        }
+                    },
+                    modifier = Modifier.weight(1f).height(40.dp),
+                    shape = RoundedCornerShape(13.dp),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                ) {
+                    Icon(Icons.Outlined.ContentPaste, null, Modifier.size(15.dp))
+                    Text(
+                        tr(lang, "Import from clipboard"),
+                        modifier = Modifier.padding(start = 5.dp),
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+        if (mode != "all") {
+            Input(query, { query = it }, "Find an app or package", compact = true)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.clip(RoundedCornerShape(999.dp))
+                        .background(tint.copy(.12f))
+                        .border(1.dp, tint.copy(.35f), RoundedCornerShape(999.dp))
+                        .padding(horizontal = 12.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        picked.size.toString() + tr(lang, " selected"),
+                        color = tint,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = { picked = emptySet() }, enabled = picked.isNotEmpty()) {
+                    Text(tr(lang, "Clear"))
+                }
             }
             if (ui.apps == null) LinearProgressIndicator(Modifier.fillMaxWidth())
             else
-                LazyColumn(Modifier.weight(1f)) {
+                LazyColumn(
+                    Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(bottom = 16.dp),
+                ) {
                     items(apps, key = { it.id }) { a ->
                         val checked = a.id in picked
                         Row(
                             Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(19.dp))
+                                .background(
+                                    if (checked) panelBlend(tint, .12f) else Panel
+                                )
+                                .border(
+                                    1.dp,
+                                    if (checked) tint.copy(.55f) else Line,
+                                    RoundedCornerShape(19.dp),
+                                )
                                 .clickable {
                                     picked = if (checked) picked - a.id else picked + a.id
                                 }
-                                .padding(vertical = 12.dp),
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             if (a.icon != null) {
                                 Image(
                                     a.icon.asImageBitmap(),
                                     a.label,
-                                    Modifier.size(39.dp).clip(RoundedCornerShape(10.dp)),
+                                    Modifier.size(38.dp).clip(RoundedCornerShape(11.dp)),
                                 )
                             } else {
                                 Box(
-                                    Modifier.size(39.dp)
+                                    Modifier.size(38.dp)
                                         .background(
-                                            if (checked) tint.copy(.15f) else Panel,
-                                            CircleShape,
+                                            if (checked) tint.copy(.18f) else Ink.copy(.85f),
+                                            RoundedCornerShape(12.dp),
                                         ),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    Text(a.label.take(1).uppercase(), color = tint)
+                                    Text(
+                                        a.label.take(1).uppercase(),
+                                        color = tint,
+                                        fontWeight = FontWeight.Bold,
+                                    )
                                 }
                             }
-                            TwoLines(a.label, a.id, Modifier.weight(1f).padding(horizontal = 10.dp))
+                            TwoLines(a.label, a.id, Modifier.weight(1f).padding(horizontal = 12.dp))
                             Checkbox(checked, onCheckedChange = null)
                         }
                     }
                 }
+        } else {
+            Spacer(Modifier.weight(1f))
         }
     }
 }
@@ -461,7 +621,13 @@ private fun Options(title: String, options: List<String>, value: String, onPick:
 
 /** The Settings screen (see the file header). */
 @Composable
-fun Settings(ui: ScreenState, vm: VeloceModel, openRouting: () -> Unit, onBack: () -> Unit) {
+fun Settings(
+    ui: ScreenState,
+    vm: VeloceModel,
+    openRouting: () -> Unit,
+    openGpsGuide: () -> Unit,
+    onBack: () -> Unit,
+) {
     val p = ui.profile.policy
     val context = LocalContext.current
     var d by remember(p) { mutableStateOf(p) }
@@ -621,6 +787,9 @@ fun Settings(ui: ScreenState, vm: VeloceModel, openRouting: () -> Unit, onBack: 
                     fontSize = 13.sp,
                 )
             }
+        }
+        GpsSettingsCard {
+            if (d != p) vm.save(d, openGpsGuide) else openGpsGuide()
         }
         CardBox {
             Label(tr(LocalLang.current, "DNS resolver"))
@@ -1073,6 +1242,7 @@ fun Settings(ui: ScreenState, vm: VeloceModel, openRouting: () -> Unit, onBack: 
             Toggle("Motion", "Animate the home screen", d.motion) { d = d.copy(motion = it) }
         }
         Save(ui, d != p) {
+            GpsSpoofing.setEnabled(context, false)
             // Reset saves the default explicitly right away (queued
             // behind any in-flight autosave), never only via the
             // debounce effect.

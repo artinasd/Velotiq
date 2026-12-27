@@ -291,8 +291,6 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
         sourcePingSummaryJobs.clear()
     }
 
-    /** Session (node + start time) the Home ping already ran for. */
-    private var homePingKey = ""
     private val testEpoch = java.util.concurrent.atomic.AtomicLong()
     private val testSerial = java.util.concurrent.atomic.AtomicLong()
     private val testOwners = java.util.concurrent.ConcurrentHashMap<String, Long>()
@@ -345,6 +343,7 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
                 }
                 watchAutoSwitch()
                 watchHomePing()
+                watchQuickControls()
                 viewModelScope.launch {
                     // Let the first frames draw before competing
                     // for CPU with core setup, the update check
@@ -373,6 +372,14 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
                         message = "Could not open encrypted profiles. Your data was left untouched.",
                     )
             }
+        }
+    }
+
+    private fun watchQuickControls() {
+        viewModelScope.launch(Dispatchers.IO) {
+            state.map { ui ->
+                Triple(ui.profile.currentRef, ui.profile.current?.name, ui.profile.policy.language)
+            }.distinctUntilChanged().collect { QuickToggle.refresh(app) }
         }
     }
 
@@ -413,88 +420,90 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
      */
     private fun watchHomePing() {
         viewModelScope.launch {
-            Tunnel.live.collect { session ->
-                if (session.phase != Phase.ON) {
-                    failoverProbeJob?.cancel()
-                    return@collect
+            val delayPolicy = state.map { it.profile.policy }
+                .distinctUntilChanged { old, next -> old.delayConfigEquals(next) }
+            combine(Tunnel.live, delayPolicy) { session, policy -> session to policy }
+                .distinctUntilChanged { (old, oldPolicy), (next, nextPolicy) ->
+                    old.phase == next.phase && old.started == next.started &&
+                        old.sourceId == next.sourceId && old.id == next.id &&
+                        oldPolicy.delayConfigEquals(nextPolicy)
                 }
-                val key = session.sourceId + ":" + session.id + "@" + session.started
-                if (key == homePingKey) return@collect
-                homePingKey = key
-                val target =
-                    state.value.profile.findNode(session.sourceId, session.id)
-                        ?: return@collect
-                val (src, node) = target
-                val sourceId = src.id
-                if (VpnProfiles.hasNoDelayTest(node)) return@collect
-                // Let the tunnel settle before the first probe.
-                delay(600)
-                if (!Tunnel.live.value.let {
-                        it.phase == Phase.ON && it.id == session.id &&
-                            it.started == session.started
-                    }
-                ) return@collect
-                measureNode(sourceId, node)
-                // Wait briefly for the first Home probe to settle.
-                val rowKey = pingKey(sourceId, node.id)
-                val firstResult =
-                    withTimeoutOrNull(45_000L) {
-                        state.map { it.ping[rowKey] }
-                            .filter { it != null && !it.busy }
-                            .first()
-                    } ?: return@collect
-                if (state.value.profile.policy.serverLock ||
-                    NetMonitor.defaultNetwork == null ||
-                    !isProvenUnavailablePing(canTest = true, delay = firstResult)
-                ) return@collect
-                val expectedToken = Tunnel.autoSwitchGuard.currentGeneration()
-                failoverProbeJob?.cancel()
-                failoverProbeJob =
-                    viewModelScope.launch {
-                        delay(1_500L)
-                        val liveNow = Tunnel.live.value
-                        if (liveNow.phase != Phase.ON ||
-                            liveNow.id != session.id ||
-                            liveNow.started != session.started ||
-                            state.value.profile.policy.serverLock ||
-                            !Tunnel.autoSwitchGuard.isStillValid(expectedToken) ||
-                            NetMonitor.defaultNetwork == null
-                        ) return@launch
-                        val confirmJson =
-                            withContext(Dispatchers.IO) {
-                                runCatching {
-                                    Core.delays(
-                                        app,
-                                        listOf(node),
-                                        state.value.profile.policy,
-                                        state.value.profile.selected,
-                                        all = state.value.profile.nodes,
-                                    )[node.id]
-                                }.getOrNull()
-                            }
-                        val confirmDelay = parseDelayJson(confirmJson)
-                        val stillLive = Tunnel.live.value
-                        if (stillLive.phase == Phase.ON &&
-                            stillLive.id == session.id &&
-                            stillLive.started == session.started &&
-                            Tunnel.autoSwitchGuard.isStillValid(expectedToken) &&
-                            shouldTriggerPostConnectFailover(
-                                serverLock = state.value.profile.policy.serverLock,
-                                hasNetwork = NetMonitor.defaultNetwork != null,
-                                canTest = !VpnProfiles.hasNoDelayTest(node),
-                                initialDelay = firstResult,
-                                confirmationDelay = confirmDelay,
-                            )
-                        ) {
-                            Tunnel.requestFailover(
-                                app,
-                                ServerRef(sourceId, node.id),
-                                node.name,
-                                "Server probe failed",
-                            )
+                .collectLatest { (session, _) ->
+                    failoverProbeJob?.cancel()
+                    if (session.phase != Phase.ON) return@collectLatest
+                    val target =
+                        state.value.profile.findNode(session.sourceId, session.id)
+                            ?: return@collectLatest
+                    val (src, node) = target
+                    val sourceId = src.id
+                    if (VpnProfiles.hasNoDelayTest(node)) return@collectLatest
+                    // Let the tunnel settle before the first probe.
+                    delay(600)
+                    if (!Tunnel.live.value.let {
+                            it.phase == Phase.ON && it.id == session.id &&
+                                it.started == session.started
                         }
-                    }
-            }
+                    ) return@collectLatest
+                    measureNode(sourceId, node)
+                    // Wait briefly for the first Home probe to settle.
+                    val rowKey = pingKey(sourceId, node.id)
+                    val firstResult =
+                        withTimeoutOrNull(45_000L) {
+                            state.map { it.ping[rowKey] }
+                                .filter { it != null && !it.busy }
+                                .first()
+                        } ?: return@collectLatest
+                    if (state.value.profile.policy.serverLock ||
+                        NetMonitor.defaultNetwork == null ||
+                        !isProvenUnavailablePing(canTest = true, delay = firstResult)
+                    ) return@collectLatest
+                    val expectedToken = Tunnel.autoSwitchGuard.currentGeneration()
+                    failoverProbeJob =
+                        viewModelScope.launch {
+                            delay(1_500L)
+                            val liveNow = Tunnel.live.value
+                            if (liveNow.phase != Phase.ON ||
+                                liveNow.id != session.id ||
+                                liveNow.started != session.started ||
+                                state.value.profile.policy.serverLock ||
+                                !Tunnel.autoSwitchGuard.isStillValid(expectedToken) ||
+                                NetMonitor.defaultNetwork == null
+                            ) return@launch
+                            val confirmJson =
+                                withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        Core.delays(
+                                            app,
+                                            listOf(node),
+                                            state.value.profile.policy,
+                                            state.value.profile.selected,
+                                            all = state.value.profile.nodes,
+                                        )[node.id]
+                                    }.getOrNull()
+                                }
+                            val confirmDelay = parseDelayJson(confirmJson)
+                            val stillLive = Tunnel.live.value
+                            if (stillLive.phase == Phase.ON &&
+                                stillLive.id == session.id &&
+                                stillLive.started == session.started &&
+                                Tunnel.autoSwitchGuard.isStillValid(expectedToken) &&
+                                shouldTriggerPostConnectFailover(
+                                    serverLock = state.value.profile.policy.serverLock,
+                                    hasNetwork = NetMonitor.defaultNetwork != null,
+                                    canTest = !VpnProfiles.hasNoDelayTest(node),
+                                    initialDelay = firstResult,
+                                    confirmationDelay = confirmDelay,
+                                )
+                            ) {
+                                Tunnel.requestFailover(
+                                    app,
+                                    ServerRef(sourceId, node.id),
+                                    node.name,
+                                    "Server probe failed",
+                                )
+                            }
+                        }
+                }
         }
     }
 

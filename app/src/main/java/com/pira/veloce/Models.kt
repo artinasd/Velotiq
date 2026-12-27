@@ -355,6 +355,18 @@ data class Policy(
             lanAuth == other.lanAuth &&
             lanBind == other.lanBind
 
+    /**
+     * True when [other] would measure delay the same way, so the
+     * pings already on screen stay valid. Theme, accent, motion
+     * and language never invalidate a measured ping; the test
+     * URL, warm/cold mode, timeout and test type do.
+     */
+    fun delayConfigEquals(other: Policy): Boolean =
+        probeUrl == other.probeUrl &&
+            warmDelay == other.warmDelay &&
+            probeTimeout == other.probeTimeout &&
+            testType == other.testType
+
     val appSummary
         get() =
             when (mode) {

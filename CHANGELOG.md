@@ -2,8 +2,6 @@
 
 # Changelog
 
-## Unreleased
-
 **Every Veloce release and what changed in it.**
 
 [![Latest release](https://img.shields.io/github/v/release/frank-vpl/Veloce?style=for-the-badge&label=Latest&color=6d5df6)](https://github.com/frank-vpl/Veloce/releases/latest)
@@ -15,6 +13,140 @@ All notable changes to Veloce are documented here, newest first.
 Versions follow [Semantic Versioning](https://semver.org).
 
 ---
+
+## [1.0.69] - 2026-12-28
+
+### Fixed
+- **Quick Settings tile colour follows the connection**: the tile
+  now observes the live session while the panel is open and a
+  disconnect is published the moment it is tapped, so the tile
+  turns inactive (grey) right away instead of staying painted
+  active (white) until the panel was reopened. Connecting paints
+  it active the same way.
+- **Home-screen widget loads**: the widget layout used a `Space`
+  spacer, which RemoteViews cannot inflate in the launcher, so
+  the picker preview and the placed widget both showed
+  "Couldn't add widget". The layout now uses only
+  RemoteViews-supported views, and the power icon turns dark on
+  the mint circle while connected.
+- **Home ping survives theme and language changes**: changing
+  the theme, accent colour or language while connected wiped the
+  measured ping and left Home on "Testing…" until the ping was
+  tapped by hand. Only changing the delay test itself (URL,
+  warm/cold, timeout, test type) clears the pings now, and then
+  the connected config is measured again by itself.
+- **Paste configuration box shrinks back**: the multiline paste
+  field follows its content, growing as lines are pasted and
+  shrinking back to one line when the text is deleted, instead
+  of staying four lines tall while empty.
+
+## [1.0.68] - 2026-12-28
+
+### Added
+- **Quick Settings tile and home-screen widget**: both show the
+  connection state and the selected server, and a tap connects or
+  disconnects that config without opening the app — the same rule
+  as the Home power button. When a screen has to come first (no
+  config selected, OpenVPN credentials to enter, a plain-link
+  warning, or the one-time VPN permission) the tap opens Veloce
+  instead, so no prompt or warning is skipped. Add the tile from
+  the Quick Settings edit screen and the widget from the
+  home-screen widget picker; both follow the app language and
+  update on every connect/disconnect.
+
+### Fixed
+- **App selection takes less room**: the clipboard Export/Import
+  card is compact (smaller padding, icon, text and buttons, with
+  the full button labels visible), the app search field is
+  shorter and the app rows are denser, so the app list gets
+  noticeably more of the screen.
+- **Selected config background in the light theme**: the selected
+  server row (and the selected bottom-navigation tab and checked
+  app rows) now uses an opaque soft accent gradient instead of a
+  translucent wash. The see-through fill let the row's own shadow
+  and the page glow show through its middle, which looked like
+  glass; the selected state is now a clean, solid tint in both
+  themes.
+
+## [1.0.67] - 2026-12-28
+
+### Added
+- **Per-app proxy Export/Import from clipboard** (issue #4): the
+  App selection screen copies the current mode and selected apps to
+  the clipboard and restores them from it, for backups and moving
+  the list between phones. The format matches v2rayNG and the other
+  V2Ray clients (bypass flag line, then one package per line), so
+  lists move between clients in both directions; import also accepts
+  a plain package list, comma/semicolon separators and a JSON array,
+  and drops duplicates and non-package text. Import replaces the
+  on-screen selection and applies on Save.
+
+### Changed
+- **Refreshed UI across the app**: accent glows behind every screen,
+  gradient cards with soft shadows, a floating bottom navigation
+  with a gradient selected tab, screen titles with an accent bar,
+  section labels with a gradient dot, a status pill and traffic
+  cards on Home, card-style server and app rows with a clearer
+  selected state, pill ping/test buttons, and smoother screen
+  transitions. Dark and light themes, all seven languages and RTL
+  layouts keep their contrast and alignment.
+- **READMEs rewritten** in all four languages (English, Persian,
+  Chinese, Russian) with an official structure: badges, highlights,
+  grouped features, a per-architecture download table and getting
+  started steps and a screenshot gallery (Home in dark/light themes
+  and accent colours, Servers, Routing and the GPS Spoofing guide).
+  Persian README numbers stay in English digits.
+
+## [1.0.66] - 2026-12-27
+
+### Fixed
+- Subscription links carrying a `#` fragment import again: providers
+  append labels such as `.../sub.txt#(Provider.t.me)` (or a bare
+  trailing `#`), and the fragment — client-side only, never sent to
+  the server — is now stripped instead of rejecting the whole link.
+  The stored subscription URL is the clean link without the fragment,
+  matching Desktop.
+- OpenVPN .ovpn import now reads the legacy `ncp-ciphers` list
+  (Windscribe and other providers) as `data_ciphers`, matching
+  Desktop; large `reneg-sec` values already imported on Android.
+
+## [1.0.65] - 2026-12-27
+
+### Added
+- Optional foreground Android location permission and a one-shot GPS guide
+  check using Google fused location or a framework provider. Includes all
+  seven UI languages and a shortcut to app permissions.
+
+### Fixed
+- Settings / GPS guide flicker during mock-provider retries: one periodic
+  service refresh, stable status height and setup controls, and a persistent
+  failure warning until a source recovers. Traffic counters update only the
+  screens that display them.
+- Google mock fixes confirm their submitted coordinates, retry failed
+  operations with elapsed-time backoff, and complete pending cleanup before
+  a new mock session.
+
+## [1.0.64] - 2026-12-27
+
+### Fixed
+- **GPS Spoofing location stability:** synchronize both the exposed Android
+  framework fused provider and the Google Play Services Fused Location
+  Provider (global mock mode) with the VPN exit. Keep healthy mock providers
+  installed when a single source fails, refresh about twice per second, and
+  serialize Google mock enable/fix/disable callbacks. The guide reports
+  synchronization, errors and pending restoration instead of prematurely
+  claiming Active. Devices without Google Play Services retain Android
+  framework support.
+
+## [1.0.63] - 2026-12-27
+
+### Added
+- **GPS Spoofing** in Settings (off by default): Android framework mock
+  GPS and network locations follow the approximate VPN exit coordinates
+  when explicitly enabled. Includes a full-screen, seven-language
+  manufacturer-aware setup guide, automatic permission/active-status checks,
+  and restoration on disable or disconnect. Mock locations remain detectable;
+  see [GPS Spoofing](docs/GPS-Spoofing.md).
 
 ## [1.0.62] - 2026-12-27
 

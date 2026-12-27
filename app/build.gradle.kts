@@ -15,7 +15,7 @@ android {
     compileSdk = 37
     ndkVersion = "28.2.13676358"
     defaultConfig {
-        applicationId = "com.pira.veloce"
+        applicationId = "com.pira.veloce.velotiqpreview"
         minSdk = 23
         targetSdk = 37
         versionCode = providers.gradleProperty("veloceCode").getOrElse("100").toInt()
@@ -82,6 +82,8 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("com.google.zxing:core:3.5.3")
+    // Optional at runtime: use the public Fused Location mock API on GMS devices.
+    implementation("com.google.android.gms:play-services-location:21.4.0")
     debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")

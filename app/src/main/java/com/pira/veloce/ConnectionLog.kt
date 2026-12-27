@@ -27,6 +27,8 @@ enum class StopReason(val code: String, val isError: Boolean) {
     USER_HOME_CANCEL("user_home_cancel", false),
     USER_NOTIFICATION("user_notification", false),
     USER_NOTIFICATION_CANCEL("user_notification_cancel", false),
+    USER_QUICK_CONTROL("user_quick_control", false),
+    USER_QUICK_CONTROL_CANCEL("user_quick_control_cancel", false),
     SERVER_DELETED("server_deleted", false),
     RECONNECT_SERVER_SWITCH("reconnect_server_switch", false),
     RECONNECT_SETTINGS("reconnect_settings", false),
@@ -46,6 +48,8 @@ enum class StopReason(val code: String, val isError: Boolean) {
             USER_HOME_CANCEL -> "Connection cancelled by user (Home button)."
             USER_NOTIFICATION -> "Disconnected by user (notification)."
             USER_NOTIFICATION_CANCEL -> "Connection cancelled by user (notification)."
+            USER_QUICK_CONTROL -> "Disconnected by user (tile or widget)."
+            USER_QUICK_CONTROL_CANCEL -> "Connection cancelled by user (tile or widget)."
             SERVER_DELETED -> "Disconnected (active server deleted)."
             RECONNECT_SERVER_SWITCH -> "Reconnecting (server switched)."
             RECONNECT_SETTINGS -> "Reconnecting (settings changed)."

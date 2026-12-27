@@ -842,6 +842,10 @@ object VpnProfiles {
         val cipherLine = one("cipher").ifBlank { optValue("cipher") }
         val dataCiphers =
             one("data-ciphers").ifBlank { optValue("data-ciphers") }
+                // ncp-ciphers is the pre-2.5 name providers such as
+                // Windscribe still ship for the same negotiated list.
+                .ifBlank { one("ncp-ciphers") }
+                .ifBlank { optValue("ncp-ciphers") }
                 .split(':').map { it.trim() }
                 .filter { it.isNotEmpty() }.distinct()
         if (dataCiphers.isNotEmpty())

@@ -428,11 +428,7 @@ internal fun shouldTriggerPostConnectFailover(
 
 /** Whether a policy edit changes anything that invalidates cached ping results. */
 internal fun policyAffectsPing(old: Policy, next: Policy): Boolean =
-    !old.tunnelConfigEquals(next) ||
-        old.probeUrl != next.probeUrl ||
-        old.warmDelay != next.warmDelay ||
-        old.probeTimeout != next.probeTimeout ||
-        old.testType != next.testType
+    !old.tunnelConfigEquals(next) || !old.delayConfigEquals(next)
 
 /**
  * Thread-safe guard bounding automatic failover attempts and allowing immediate
