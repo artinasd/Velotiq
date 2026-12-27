@@ -265,6 +265,7 @@ data class Policy(
     val lanAuth: Boolean = true,
     val lanBind: String = "all",
     val autoRecoverRevoke: Boolean = true,
+    val serverLock: Boolean = true,
 ) {
     fun json() =
         JSONObject()
@@ -312,6 +313,7 @@ data class Policy(
             .put("LANAuth", lanAuth)
             .put("LANBind", lanBind)
             .put("AutoRecoverRevoke", autoRecoverRevoke)
+            .put("ServerLock", serverLock)
 
     /**
      * True when [other] would build the same running tunnel, so a
@@ -466,9 +468,18 @@ data class Policy(
                 j.optString("LANBind", "all")
                     .takeIf { it in setOf("lan", "all") } ?: "all",
                 j.optBoolean("AutoRecoverRevoke", true),
+                j.optBoolean("ServerLock", true),
             )
         }
     }
+}
+
+/** Identifies one exact server row inside a specific subscription. */
+data class ServerRef(
+    val sourceId: String,
+    val nodeId: String,
+) {
+    val isValid: Boolean get() = sourceId.isNotBlank() && nodeId.isNotBlank()
 }
 
 /** Everything saved on device: sources, selection, policy. */
@@ -476,11 +487,74 @@ data class Profile(
     val sources: List<Source> = emptyList(),
     val selected: String = "",
     val policy: Policy = Policy(),
+    val selectedSourceId: String = "",
 ) {
     val nodes by lazy { sources.flatMap { it.nodes }.distinctBy { it.id } }
     val localSubscriptions get() = sources.filter { it.local }
+
+    /**
+     * Exact `(source, node)` matching `(selectedSourceId, selected)`.
+     * When [selectedSourceId] is set, an identical node id in a different
+     * subscription never substitutes for the chosen entry.
+     */
+    val currentEntry: Pair<Source, Node>?
+        get() {
+            if (selected.isBlank()) return null
+            if (selectedSourceId.isNotBlank()) {
+                val src = sources.firstOrNull { it.id == selectedSourceId } ?: return null
+                val node = src.nodes.firstOrNull { it.id == selected } ?: return null
+                return src to node
+            }
+            return sources.firstNotNullOfOrNull { s ->
+                s.nodes.firstOrNull { it.id == selected }?.let { s to it }
+            }
+        }
+
     val current
-        get() = nodes.find { it.id == selected }
+        get() = currentEntry?.second
+
+    val currentRef: ServerRef?
+        get() = currentEntry?.let { (s, n) -> ServerRef(s.id, n.id) }
+
+    /**
+     * Look up `(source, node)` strictly by [sourceId] when non-blank.
+     * Falls back to the first matching source only for legacy calls
+     * where [sourceId] is blank.
+     */
+    fun findNode(sourceId: String, nodeId: String): Pair<Source, Node>? {
+        if (nodeId.isBlank()) return null
+        if (sourceId.isNotBlank()) {
+            val src = sources.firstOrNull { it.id == sourceId } ?: return null
+            val node = src.nodes.firstOrNull { it.id == nodeId } ?: return null
+            return src to node
+        }
+        return sources.firstNotNullOfOrNull { s ->
+            s.nodes.firstOrNull { it.id == nodeId }?.let { s to it }
+        }
+    }
+
+    /** True only for the single selected `(sourceId, nodeId)` row. */
+    fun isSelectedRow(sourceId: String, nodeId: String): Boolean {
+        if (selected.isBlank() || nodeId != selected) return false
+        val effectiveSourceId =
+            if (selectedSourceId.isNotBlank()) selectedSourceId
+            else initialServerSourceId
+        return effectiveSourceId.isNotBlank() && sourceId == effectiveSourceId
+    }
+
+    /** Keep `(selected, selectedSourceId)` consistent with [sources]. */
+    fun normalizedSelection(): Profile {
+        if (selected.isBlank()) {
+            return if (selectedSourceId.isEmpty()) this else copy(selectedSourceId = "")
+        }
+        val entry = currentEntry
+        return if (entry != null) {
+            if (selectedSourceId == entry.first.id) this
+            else copy(selectedSourceId = entry.first.id)
+        } else {
+            copy(selected = "", selectedSourceId = "")
+        }
+    }
 
     /**
      * The source the Servers page opens filtered to: the
@@ -490,23 +564,33 @@ data class Profile(
      * the user can switch chips freely afterwards.
      */
     val initialServerSourceId: String
-        get() =
-            if (selected.isBlank()) ""
-            else sources.firstOrNull { s -> s.nodes.any { it.id == selected } }?.id ?: ""
+        get() = currentEntry?.first?.id ?: ""
 
     fun json() =
         JSONObject()
             .put("sources", JSONArray(sources.map { it.json() }))
             .put("selected", selected)
+            .put("selectedSourceId", selectedSourceId)
             .put("policy", policy.json())
 
     companion object {
-        fun read(j: JSONObject): Profile =
-            Profile(
-                j.getJSONArray("sources").objects().map { Source.read(it) },
-                j.getString("selected"),
+        fun read(j: JSONObject): Profile {
+            val sources = j.getJSONArray("sources").objects().map { Source.read(it) }
+            val selected = j.getString("selected")
+            val storedSourceId = j.optString("selectedSourceId", "")
+            val resolvedSourceId =
+                when {
+                    selected.isBlank() -> ""
+                    storedSourceId.isNotBlank() -> storedSourceId
+                    else -> sources.firstOrNull { s -> s.nodes.any { it.id == selected } }?.id ?: ""
+                }
+            return Profile(
+                sources,
+                selected,
                 Policy.read(j.getJSONObject("policy")),
+                resolvedSourceId,
             )
+        }
     }
 }
 
@@ -543,11 +627,11 @@ internal fun Profile.withLocalNodes(
             manual = false,
             local = true,
         )
+    val selectFirst = this.nodes.isEmpty() && nodes.isNotEmpty()
     return copy(
         sources = listOf(source) + sources.filterNot { it.id == source.id },
-        selected =
-            if (this.nodes.isEmpty() && nodes.isNotEmpty()) nodes.first().id
-            else selected,
+        selected = if (selectFirst) nodes.first().id else selected,
+        selectedSourceId = if (selectFirst) source.id else selectedSourceId,
     )
 }
 
@@ -561,6 +645,7 @@ internal fun Profile.replacingNode(
     saved: Node,
 ): Profile {
     val oldId = previousNode?.id ?: source.nodes.firstOrNull()?.id
+    val updateSelection = isSelectedRow(source.id, oldId.orEmpty())
     return copy(
         sources =
             sources.map {
@@ -578,7 +663,8 @@ internal fun Profile.replacingNode(
                             else it.nodes + saved,
                     )
             },
-        selected = if (selected == oldId) saved.id else selected,
+        selected = if (updateSelection) saved.id else selected,
+        selectedSourceId = if (updateSelection) source.id else selectedSourceId,
     )
 }
 
@@ -591,6 +677,7 @@ internal fun Profile.replacingNode(
  * same source (else anywhere) becomes the selection.
  */
 internal fun Profile.withoutNode(source: Source, node: Node): Profile {
+    val wasSelected = isSelectedRow(source.id, node.id)
     val nextSources =
         sources.mapNotNull { s ->
             if (s.id != source.id) s
@@ -604,16 +691,20 @@ internal fun Profile.withoutNode(source: Source, node: Node): Profile {
                     )
             }
         }
-    val stillThere = nextSources.any { s -> s.nodes.any { it.id == node.id } }
-    val nextSelected =
-        when {
-            selected != node.id || stillThere -> selected
-            else ->
-                nextSources.firstOrNull { it.id == source.id }
-                    ?.nodes?.firstOrNull()?.id
-                    ?: nextSources.firstOrNull { it.nodes.isNotEmpty() }
-                        ?.nodes?.firstOrNull()?.id
-                    ?: ""
-        }
-    return copy(sources = nextSources, selected = nextSelected)
+    if (!wasSelected) {
+        return copy(sources = nextSources)
+    }
+    if (policy.serverLock) {
+        return copy(sources = nextSources, selected = "", selectedSourceId = "")
+    }
+    val nextEntry =
+        nextSources.firstOrNull { it.id == source.id }
+            ?.nodes?.firstOrNull()?.let { source.id to it.id }
+            ?: nextSources.firstOrNull { it.nodes.isNotEmpty() }
+                ?.let { s -> s.id to s.nodes.first().id }
+    return copy(
+        sources = nextSources,
+        selected = nextEntry?.second ?: "",
+        selectedSourceId = nextEntry?.first ?: "",
+    )
 }

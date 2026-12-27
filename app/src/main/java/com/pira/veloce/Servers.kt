@@ -924,10 +924,11 @@ fun Servers(
                     key = { _, node -> "node:${s.id}:${node.id}" },
                     contentType = { _, _ -> "server" },
                 ) { index, node ->
-                    val isSelected = p.selected == node.id
+                    val isSelected = p.isSelectedRow(s.id, node.id)
                     val last = index == displayedNodes.lastIndex
+                    val nextNode = displayedNodes.getOrNull(index + 1)
                     val showDivider =
-                        !last && !isSelected && displayedNodes.getOrNull(index + 1)?.id != p.selected
+                        !last && !isSelected && (nextNode == null || !p.isSelectedRow(s.id, nextNode.id))
                     ServerRow(
                         node,
                         labels.rows.getValue(node),
@@ -940,7 +941,7 @@ fun Servers(
                         palette = palette,
                         persianBoldFont = persianBoldFont,
                         emojiFlagFont = emojiFlagFont,
-                        onSelect = { vm.select(node.id, onChosen) },
+                        onSelect = { vm.select(s.id, node.id, onChosen) },
                         onEdit = { onEditNode(s, node) },
                         onTest = { vm.measureNode(s.id, node) },
                     )

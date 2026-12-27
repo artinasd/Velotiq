@@ -136,4 +136,80 @@ class HomeLayoutTest {
         assertTrue(contrastRatio(dark.importGlyph, dark.plusFill) >= 4.5)
         assertTrue(contrastRatio(dark.importGlyph, dark.qrFill) >= 4.5)
     }
+
+    private fun statusLayoutAt(
+        widthDp: Int,
+        statusWidthDp: Int,
+        toggleWidthDp: Int,
+        statusHeightDp: Int = 18,
+        toggleHeightDp: Int = 48,
+    ): HomeStatusBarPlacement =
+        computeHomeStatusBarLayout(
+            maxWidthPx = widthDp,
+            compactBreakpointPx = 350,
+            normalPadPx = 20,
+            compactPadPx = 12,
+            normalGapPx = 12,
+            compactGapPx = 8,
+            verticalGapPx = 2,
+            statusWidthPx = statusWidthDp,
+            statusHeightPx = statusHeightDp,
+            toggleWidthPx = toggleWidthDp,
+            toggleHeightPx = toggleHeightDp,
+        )
+
+    @Test
+    fun statusBarPlacesStatusAndServerLockOnOneRowWhenSpacePermits() {
+        val p = statusLayoutAt(widthDp = 393, statusWidthDp = 120, toggleWidthDp = 148)
+        assertFalse(p.wrapped)
+        assertEquals(20, p.horizontalPadPx)
+        assertEquals(48, p.heightPx)
+        assertTrue(p.statusX + 120 + 12 <= p.toggleX)
+        assertTrue(p.toggleX + 148 <= 393 - 20)
+        assertEquals(15, p.statusY)
+        assertEquals(0, p.toggleY)
+    }
+
+    @Test
+    fun statusBarWrapsCleanlyAt350Dp320DpAndLargeTextWithoutOverlap() {
+        // 350dp compact breakpoint uses 12dp pad and 8dp gap (contentWidth = 326dp).
+        val on350Single = statusLayoutAt(widthDp = 350, statusWidthDp = 120, toggleWidthDp = 148)
+        assertFalse(on350Single.wrapped)
+        assertEquals(12, on350Single.horizontalPadPx)
+        assertTrue(on350Single.statusX + 120 + 8 <= on350Single.toggleX)
+
+        // Larger font / "OFF" state / longer status string wraps cleanly to 2 rows.
+        val cases = listOf(
+            Triple(350, 175, 168),
+            Triple(320, 142, 162),
+            Triple(320, 210, 198),
+            Triple(393, 210, 198),
+        )
+        cases.forEach { (w, statusW, toggleW) ->
+            val p = statusLayoutAt(widthDp = w, statusWidthDp = statusW, toggleWidthDp = toggleW, statusHeightDp = 24, toggleHeightDp = 48)
+            assertTrue("expected wrap at ${w}dp for status=$statusW toggle=$toggleW", p.wrapped)
+            assertEquals(0, p.statusY)
+            assertEquals(26, p.toggleY)
+            assertEquals(74, p.heightPx)
+            val pad = if (w <= 350) 12 else 20
+            assertTrue("status left bound", p.statusX >= pad)
+            assertTrue("status right bound", p.statusX + statusW <= w - pad)
+            assertTrue("toggle left bound", p.toggleX >= pad)
+            assertTrue("toggle right bound", p.toggleX + toggleW <= w - pad)
+        }
+    }
+
+    @Test
+    fun serverLockTogglePaletteMeetsContrastInBothStatesAndThemes() {
+        lightAccents.forEachIndexed { idx, accent ->
+            val p = homeServerLockPaletteFor(isDark = false, accent = accent)
+            assertTrue("light accent $idx ON contrast", contrastRatio(p.onContent, p.onFill) >= 4.5)
+            assertTrue("light accent $idx OFF contrast", contrastRatio(p.offContent, p.offFill) >= 4.5)
+        }
+        swatches.forEachIndexed { idx, accent ->
+            val p = homeServerLockPaletteFor(isDark = true, accent = accent)
+            assertTrue("dark accent $idx ON contrast", contrastRatio(p.onContent, p.onFill) >= 4.5)
+            assertTrue("dark accent $idx OFF contrast", contrastRatio(p.offContent, p.offFill) >= 4.5)
+        }
+    }
 }

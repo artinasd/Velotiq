@@ -9,6 +9,7 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -28,6 +29,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -174,6 +178,113 @@ internal fun computeHomeTopBarLayout(
     }
 }
 
+/** Colors used by the compact Home "Server lock" toggle pill. */
+internal data class HomeServerLockPalette(
+    val onFill: Color,
+    val onBorder: Color,
+    val onContent: Color,
+    val offFill: Color,
+    val offBorder: Color,
+    val offContent: Color,
+)
+
+internal fun homeServerLockPaletteFor(isDark: Boolean, accent: Color): HomeServerLockPalette {
+    val panel = if (isDark) Color(0xff141826) else Color(0xffffffff)
+    val line = if (isDark) Color(0xff2a3043) else Color(0xffd8deeb)
+    val mist = if (isDark) Color(0xffabb2c8) else Color(0xff4f586c)
+    val ice = if (isDark) Color(0xfff5f7ff) else Color(0xff141826)
+    val isDefaultLightBlue = !isDark && accent == lightAccents[DEFAULT_ACCENT]
+    return when {
+        isDefaultLightBlue ->
+            HomeServerLockPalette(
+                onFill = Color(0xffe5edff),
+                onBorder = Color(0xffc2d4fa),
+                onContent = Color(0xff173c87),
+                offFill = panel,
+                offBorder = line,
+                offContent = mist,
+            )
+        !isDark ->
+            HomeServerLockPalette(
+                onFill = accent.copy(alpha = 0.12f).compositeOver(panel),
+                onBorder = accent.copy(alpha = 0.28f).compositeOver(line),
+                onContent = accent.copy(alpha = 0.78f).compositeOver(ice),
+                offFill = panel,
+                offBorder = line,
+                offContent = mist,
+            )
+        else ->
+            HomeServerLockPalette(
+                onFill = accent.copy(alpha = 0.18f).compositeOver(panel),
+                onBorder = accent.copy(alpha = 0.36f).compositeOver(line),
+                onContent = accent,
+                offFill = panel,
+                offBorder = line,
+                offContent = mist,
+            )
+    }
+}
+
+/** Placement computed for the responsive Home status + Server lock row. */
+internal data class HomeStatusBarPlacement(
+    val widthPx: Int,
+    val heightPx: Int,
+    val wrapped: Boolean,
+    val horizontalPadPx: Int,
+    val statusX: Int,
+    val statusY: Int,
+    val toggleX: Int,
+    val toggleY: Int,
+)
+
+internal fun computeHomeStatusBarLayout(
+    maxWidthPx: Int,
+    compactBreakpointPx: Int,
+    normalPadPx: Int,
+    compactPadPx: Int,
+    normalGapPx: Int,
+    compactGapPx: Int,
+    verticalGapPx: Int,
+    statusWidthPx: Int,
+    statusHeightPx: Int,
+    toggleWidthPx: Int,
+    toggleHeightPx: Int,
+): HomeStatusBarPlacement {
+    val compact = maxWidthPx <= compactBreakpointPx
+    val pad = if (compact) compactPadPx else normalPadPx
+    val gap = if (compact) compactGapPx else normalGapPx
+    val contentWidth = (maxWidthPx - pad * 2).coerceAtLeast(0)
+    val singleRow = statusWidthPx + gap + toggleWidthPx <= contentWidth
+    return if (singleRow) {
+        val height = max(statusHeightPx, toggleHeightPx)
+        val groupWidth = statusWidthPx + gap + toggleWidthPx
+        val startX = pad + ((contentWidth - groupWidth) / 2).coerceAtLeast(0)
+        HomeStatusBarPlacement(
+            widthPx = maxWidthPx,
+            heightPx = height,
+            wrapped = false,
+            horizontalPadPx = pad,
+            statusX = startX,
+            statusY = (height - statusHeightPx) / 2,
+            toggleX = startX + statusWidthPx + gap,
+            toggleY = (height - toggleHeightPx) / 2,
+        )
+    } else {
+        val clampedStatusX = pad + ((contentWidth - statusWidthPx) / 2).coerceAtLeast(0)
+        val clampedToggleX = pad + ((contentWidth - toggleWidthPx) / 2).coerceAtLeast(0)
+        HomeStatusBarPlacement(
+            widthPx = maxWidthPx,
+            heightPx = statusHeightPx + verticalGapPx + toggleHeightPx,
+            wrapped = true,
+            horizontalPadPx = pad,
+            statusX = clampedStatusX,
+            statusY = 0,
+            toggleX = clampedToggleX,
+            toggleY = statusHeightPx + verticalGapPx,
+        )
+    }
+}
+
 /** Shared geometry for the enlarged 104 dp dial face inside the 176 dp portal area. */
 internal object HomeDialMetrics {
     const val PORTAL_DP = 176f
@@ -204,6 +315,7 @@ fun Home(
     onQuickImport: () -> Unit = {},
     onQrImport: () -> Unit = {},
     onSettings: () -> Unit = {},
+    onToggleServerLock: (Boolean) -> Unit = {},
 ) {
     val lang = LocalLang.current
     val node = p.current
@@ -242,6 +354,13 @@ fun Home(
     val accent = tint
     val isDark = darkTheme
     val headerPalette = remember(isDark, accent) { homeHeaderPaletteFor(isDark, accent) }
+    val lockPalette = remember(isDark, accent) { homeServerLockPaletteFor(isDark, accent) }
+    val dotColor =
+        when {
+            active -> accent
+            phase == Phase.STARTING -> Violet
+            else -> Mist
+        }
 
     Box(Modifier.fillMaxWidth()) {
         val portalSize = HomeDialMetrics.PORTAL_DP.dp
@@ -259,37 +378,18 @@ fun Home(
                 onAdd = onAdd,
                 onSettings = onSettings,
             )
-            Row(
-                Modifier.padding(horizontal = 20.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
-            ) {
-                Row(
-                    Modifier.weight(1f, fill = false),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Box(
-                        Modifier.size(7.dp)
-                            .background(
-                                when {
-                                    active -> accent
-                                    phase == Phase.STARTING -> Violet
-                                    else -> Mist
-                                },
-                                CircleShape,
-                            )
-                    )
-                    Text(
-                        tr(lang, status).uppercase(),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (active) accent else Mist,
-                        letterSpacing = if (langOf(lang).rtl) 0.sp else 2.sp,
-                    )
-                }
-                ConnectionClock(duration)
-            }
+            HomeStatusBar(
+                statusText = tr(lang, status).uppercase(),
+                dotColor = dotColor,
+                textColor = if (active) accent else Mist,
+                rtl = langOf(lang).rtl,
+                lang = lang,
+                serverLocked = p.policy.serverLock,
+                toggleEnabled = !busy,
+                lockPalette = lockPalette,
+                onToggleServerLock = onToggleServerLock,
+            )
+            ConnectionClock(duration)
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Box(
                     Modifier.fillMaxWidth().height(portalSize),
@@ -397,6 +497,143 @@ fun Home(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun HomeStatusBar(
+    statusText: String,
+    dotColor: Color,
+    textColor: Color,
+    rtl: Boolean,
+    lang: String,
+    serverLocked: Boolean,
+    toggleEnabled: Boolean,
+    lockPalette: HomeServerLockPalette,
+    onToggleServerLock: (Boolean) -> Unit,
+) {
+    Layout(
+        modifier = Modifier.fillMaxWidth(),
+        content = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                Box(Modifier.size(7.dp).background(dotColor, CircleShape))
+                Text(
+                    text = statusText,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = textColor,
+                    letterSpacing = if (rtl) 0.sp else 2.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            ServerLockToggle(
+                locked = serverLocked,
+                enabled = toggleEnabled,
+                lang = lang,
+                palette = lockPalette,
+                onToggle = onToggleServerLock,
+            )
+        },
+    ) { measurables, constraints ->
+        val maxWidth = constraints.maxWidth
+        val compactBreakpointPx = 350.dp.roundToPx()
+        val normalPadPx = 20.dp.roundToPx()
+        val compactPadPx = 12.dp.roundToPx()
+        val normalGapPx = 12.dp.roundToPx()
+        val compactGapPx = 8.dp.roundToPx()
+        val verticalGapPx = 2.dp.roundToPx()
+        val pad = if (maxWidth <= compactBreakpointPx) compactPadPx else normalPadPx
+        val contentWidth = (maxWidth - pad * 2).coerceAtLeast(0)
+        val childConstraints =
+            Constraints(
+                minWidth = 0,
+                maxWidth = contentWidth,
+                minHeight = 0,
+                maxHeight = constraints.maxHeight,
+            )
+        val statusPlaceable = measurables[0].measure(childConstraints)
+        val togglePlaceable = measurables[1].measure(childConstraints)
+        val placement =
+            computeHomeStatusBarLayout(
+                maxWidthPx = maxWidth,
+                compactBreakpointPx = compactBreakpointPx,
+                normalPadPx = normalPadPx,
+                compactPadPx = compactPadPx,
+                normalGapPx = normalGapPx,
+                compactGapPx = compactGapPx,
+                verticalGapPx = verticalGapPx,
+                statusWidthPx = statusPlaceable.width,
+                statusHeightPx = statusPlaceable.height,
+                toggleWidthPx = togglePlaceable.width,
+                toggleHeightPx = togglePlaceable.height,
+            )
+        layout(placement.widthPx, placement.heightPx) {
+            statusPlaceable.placeRelative(placement.statusX, placement.statusY)
+            togglePlaceable.placeRelative(placement.toggleX, placement.toggleY)
+        }
+    }
+}
+
+@Composable
+private fun ServerLockToggle(
+    locked: Boolean,
+    enabled: Boolean,
+    lang: String,
+    palette: HomeServerLockPalette,
+    onToggle: (Boolean) -> Unit,
+) {
+    val labelText = tr(lang, "Server lock")
+    val stateText = tr(lang, if (locked) "On" else "Off")
+    val fill = if (locked) palette.onFill else palette.offFill
+    val border = if (locked) palette.onBorder else palette.offBorder
+    val contentColor = if (locked) palette.onContent else palette.offContent
+    val alpha = if (enabled) 1f else 0.55f
+    Box(
+        modifier =
+            Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .semantics(mergeDescendants = true) {
+                    contentDescription = labelText
+                    stateDescription = stateText
+                }
+                .toggleable(
+                    value = locked,
+                    enabled = enabled,
+                    role = Role.Switch,
+                    onValueChange = onToggle,
+                ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            modifier =
+                Modifier.clip(RoundedCornerShape(999.dp))
+                    .background(fill.copy(alpha = fill.alpha * alpha))
+                    .border(1.dp, border.copy(alpha = border.alpha * alpha), RoundedCornerShape(999.dp))
+                    .padding(horizontal = 11.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Icon(
+                imageVector = if (locked) Icons.Outlined.Lock else Icons.Outlined.LockOpen,
+                contentDescription = null,
+                tint = contentColor.copy(alpha = contentColor.alpha * alpha),
+                modifier = Modifier.size(14.dp),
+            )
+            Text(
+                text = "$labelText · $stateText",
+                color = contentColor.copy(alpha = contentColor.alpha * alpha),
+                fontSize = 12.sp,
+                lineHeight = 14.sp,
+                fontWeight = if (locked) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -781,6 +1018,7 @@ fun bytes(n: Long): String {
 private fun HomePreviewHost(
     isDark: Boolean,
     session: Session = Session(),
+    serverLock: Boolean = true,
 ) {
     val accent = if (isDark) swatches[DEFAULT_ACCENT] else lightAccents[DEFAULT_ACCENT]
     val bg = if (isDark) Color(0xff080a14) else Color(0xfff4f6fb)
@@ -798,50 +1036,92 @@ private fun HomePreviewHost(
     ) {
         CompositionLocalProvider(LocalContentColor provides fg) {
             Box(Modifier.fillMaxWidth().background(Brush.verticalGradient(grad))) {
-                Home(Profile(policy = Policy(motion = false)), session, false, {}, {})
+                Home(
+                    Profile(policy = Policy(motion = false, serverLock = serverLock)),
+                    session,
+                    false,
+                    {},
+                    {},
+                )
             }
         }
     }
 }
 
-@Preview(name = "393dp Light", showBackground = true, backgroundColor = 0xfff4f6fb, widthDp = 393, heightDp = 320)
+@Preview(name = "393dp Light", showBackground = true, backgroundColor = 0xfff4f6fb, widthDp = 393, heightDp = 360)
 @Composable
 private fun HomePreview() {
     HomePreviewHost(isDark = false)
 }
 
-@Preview(name = "393dp Light Connected", showBackground = true, backgroundColor = 0xfff4f6fb, widthDp = 393, heightDp = 320)
+@Preview(name = "393dp Light Lock Off", showBackground = true, backgroundColor = 0xfff4f6fb, widthDp = 393, heightDp = 360)
+@Composable
+private fun HomePreviewLockOff() {
+    HomePreviewHost(isDark = false, serverLock = false)
+}
+
+@Preview(name = "393dp Light Disconnect Note", showBackground = true, backgroundColor = 0xfff4f6fb, widthDp = 393, heightDp = 400)
+@Composable
+private fun HomePreviewDisconnectMessage() {
+    HomePreviewHost(
+        isDark = false,
+        serverLock = true,
+        session = Session(problem = "Locked server \"Germany\" could not reconnect. VPN disconnected."),
+    )
+}
+
+@Preview(name = "393dp Light Connected", showBackground = true, backgroundColor = 0xfff4f6fb, widthDp = 393, heightDp = 360)
 @Composable
 private fun HomePreviewConnected() {
     HomePreviewHost(isDark = false, session = Session(phase = Phase.ON))
 }
 
-@Preview(name = "393dp Dark", showBackground = true, backgroundColor = 0xff080a14, widthDp = 393, heightDp = 320)
+@Preview(name = "393dp Dark", showBackground = true, backgroundColor = 0xff080a14, widthDp = 393, heightDp = 360)
 @Composable
 private fun HomePreviewDark() {
     HomePreviewHost(isDark = true)
 }
 
-@Preview(name = "320dp Light", showBackground = true, backgroundColor = 0xfff4f6fb, widthDp = 320, heightDp = 340)
+@Preview(name = "393dp Dark Lock Off", showBackground = true, backgroundColor = 0xff080a14, widthDp = 393, heightDp = 400)
+@Composable
+private fun HomePreviewDarkLockOff() {
+    HomePreviewHost(
+        isDark = true,
+        serverLock = false,
+        session = Session(disconnectNote = "Switched to France (Germany unavailable)."),
+    )
+}
+
+@Preview(name = "350dp Light", showBackground = true, backgroundColor = 0xfff4f6fb, widthDp = 350, heightDp = 380)
+@Composable
+private fun HomePreviewBreakpoint350() {
+    HomePreviewHost(isDark = false, serverLock = true)
+}
+
+@Preview(name = "320dp Light", showBackground = true, backgroundColor = 0xfff4f6fb, widthDp = 320, heightDp = 390)
 @Composable
 private fun HomePreviewCompact() {
     HomePreviewHost(isDark = false)
 }
 
-@Preview(name = "320dp Light 1.35x", showBackground = true, backgroundColor = 0xfff4f6fb, widthDp = 320, heightDp = 380, fontScale = 1.35f)
+@Preview(name = "320dp Light 1.35x", showBackground = true, backgroundColor = 0xfff4f6fb, widthDp = 320, heightDp = 440, fontScale = 1.35f)
 @Composable
 private fun HomePreviewCompactLargeFont() {
-    HomePreviewHost(isDark = false)
+    HomePreviewHost(isDark = false, serverLock = false)
 }
 
-@Preview(name = "393dp Light 1.5x", showBackground = true, backgroundColor = 0xfff4f6fb, widthDp = 393, heightDp = 380, fontScale = 1.5f)
+@Preview(name = "393dp Light 1.5x", showBackground = true, backgroundColor = 0xfff4f6fb, widthDp = 393, heightDp = 440, fontScale = 1.5f)
 @Composable
 private fun HomePreviewLargeFont() {
     HomePreviewHost(isDark = false)
 }
 
-@Preview(name = "320dp Dark 1.35x", showBackground = true, backgroundColor = 0xff080a14, widthDp = 320, heightDp = 380, fontScale = 1.35f)
+@Preview(name = "320dp Dark 1.35x", showBackground = true, backgroundColor = 0xff080a14, widthDp = 320, heightDp = 440, fontScale = 1.35f)
 @Composable
 private fun HomePreviewCompactDarkLargeFont() {
-    HomePreviewHost(isDark = true)
+    HomePreviewHost(
+        isDark = true,
+        serverLock = true,
+        session = Session(problem = "Locked server \"Germany\" was deleted or is unavailable. VPN disconnected."),
+    )
 }

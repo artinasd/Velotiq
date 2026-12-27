@@ -432,11 +432,15 @@ class VpnProfilesTest {
                 local = true,
             )
         val single = Source("s2", "One", "", 0, listOf(node("c")))
-        val profile = Profile(listOf(local, single), selected = "a")
-        /**
-         * Deleting the selected config keeps the group and selects
-         * the next config in it.
-         */
+        // Default Server lock ON: deleting the selected config clears selection instead of auto-switching.
+        val lockedProfile = Profile(listOf(local, single), selected = "a")
+        val lockedAfterA = lockedProfile.withoutNode(local, node("a"))
+        assertEquals(listOf("b"), lockedAfterA.sources[0].nodes.map { it.id })
+        assertEquals("", lockedAfterA.selected)
+        assertEquals("", lockedAfterA.selectedSourceId)
+
+        // Server lock OFF: deleting the selected config keeps the group and selects the next config in it.
+        val profile = Profile(listOf(local, single), selected = "a", policy = Policy(serverLock = false))
         val afterA = profile.withoutNode(local, node("a"))
         assertEquals(listOf("b"), afterA.sources[0].nodes.map { it.id })
         assertEquals("b", afterA.selected)

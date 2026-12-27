@@ -192,6 +192,7 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
     private val pending = MutableStateFlow<Incoming?>(null)
     private var reconnectJob: Job? = null
     private var refreshJob: Job? = null
+    private var failoverProbeJob: Job? = null
     @Volatile private var activeRefreshCall: okhttp3.Call? = null
 
     /**
@@ -313,9 +314,11 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
                  * for the warm-up.
                  */
                 Tunnel.autoRecoverRevoke = p.policy.autoRecoverRevoke
+                Tunnel.autoSwitchGuard.setServerLock(p.policy.serverLock)
                 state.update {
                     it.copy(profile = p, loading = false, core = Core.VERSION, serverLabels = serverLabels)
                 }
+                watchAutoSwitch()
                 watchHomePing()
                 viewModelScope.launch {
                     // Let the first frames draw before competing
@@ -349,6 +352,27 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     /**
+     * Keep UI selection synchronized when [TunnelService] performs an
+     * automatic failover switch while Server lock is off.
+     */
+    private fun watchAutoSwitch() {
+        viewModelScope.launch {
+            Tunnel.autoSwitchedRef.collect { ref ->
+                if (ref == null) return@collect
+                state.update { st ->
+                    val entry = st.profile.findNode(ref.sourceId, ref.nodeId) ?: return@update st
+                    st.copy(
+                        profile = st.profile.copy(
+                            selected = entry.second.id,
+                            selectedSourceId = entry.first.id,
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    /**
      * Home ping: once a connection is up, measure the connected
      * config once and show the result as a ping button under
      * the power button on Home (replacing the "Tap to
@@ -356,28 +380,95 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
      * configs that have a delay test at all (endpoint/Tor
      * profiles show nothing), and only once per session, so tab
      * switches and recompositions never re-test by themselves.
+     *
+     * When Server lock is OFF and a connected server fails both the
+     * initial probe and a confirmation probe while the device has a
+     * default network, ask [TunnelService] to fail over. Healthy
+     * sessions always stay on their current server.
      */
     private fun watchHomePing() {
         viewModelScope.launch {
             Tunnel.live.collect { session ->
-                if (session.phase != Phase.ON) return@collect
-                val key = session.id + "@" + session.started
+                if (session.phase != Phase.ON) {
+                    failoverProbeJob?.cancel()
+                    return@collect
+                }
+                val key = session.sourceId + ":" + session.id + "@" + session.started
                 if (key == homePingKey) return@collect
                 homePingKey = key
                 val target =
-                    state.value.profile.sources.firstNotNullOfOrNull { s ->
-                        s.nodes.find { it.id == session.id }?.let { s.id to it }
-                    } ?: return@collect
-                val (sourceId, node) = target
+                    state.value.profile.findNode(session.sourceId, session.id)
+                        ?: return@collect
+                val (src, node) = target
+                val sourceId = src.id
                 if (VpnProfiles.hasNoDelayTest(node)) return@collect
                 // Let the tunnel settle before the first probe.
                 delay(600)
-                if (Tunnel.live.value.let {
+                if (!Tunnel.live.value.let {
                         it.phase == Phase.ON && it.id == session.id &&
                             it.started == session.started
                     }
-                )
-                    measureNode(sourceId, node)
+                ) return@collect
+                measureNode(sourceId, node)
+                // Wait briefly for the first Home probe to settle.
+                val rowKey = pingKey(sourceId, node.id)
+                val firstResult =
+                    withTimeoutOrNull(45_000L) {
+                        state.map { it.ping[rowKey] }
+                            .filter { it != null && !it.busy }
+                            .first()
+                    } ?: return@collect
+                if (state.value.profile.policy.serverLock ||
+                    NetMonitor.defaultNetwork == null ||
+                    !isProvenUnavailablePing(canTest = true, delay = firstResult)
+                ) return@collect
+                val expectedToken = Tunnel.autoSwitchGuard.currentGeneration()
+                failoverProbeJob?.cancel()
+                failoverProbeJob =
+                    viewModelScope.launch {
+                        delay(1_500L)
+                        val liveNow = Tunnel.live.value
+                        if (liveNow.phase != Phase.ON ||
+                            liveNow.id != session.id ||
+                            liveNow.started != session.started ||
+                            state.value.profile.policy.serverLock ||
+                            !Tunnel.autoSwitchGuard.isStillValid(expectedToken) ||
+                            NetMonitor.defaultNetwork == null
+                        ) return@launch
+                        val confirmJson =
+                            withContext(Dispatchers.IO) {
+                                runCatching {
+                                    Core.delays(
+                                        app,
+                                        listOf(node),
+                                        state.value.profile.policy,
+                                        state.value.profile.selected,
+                                        all = state.value.profile.nodes,
+                                    )[node.id]
+                                }.getOrNull()
+                            }
+                        val confirmDelay = parseDelayJson(confirmJson)
+                        val stillLive = Tunnel.live.value
+                        if (stillLive.phase == Phase.ON &&
+                            stillLive.id == session.id &&
+                            stillLive.started == session.started &&
+                            Tunnel.autoSwitchGuard.isStillValid(expectedToken) &&
+                            shouldTriggerPostConnectFailover(
+                                serverLock = state.value.profile.policy.serverLock,
+                                hasNetwork = NetMonitor.defaultNetwork != null,
+                                canTest = !VpnProfiles.hasNoDelayTest(node),
+                                initialDelay = firstResult,
+                                confirmationDelay = confirmDelay,
+                            )
+                        ) {
+                            Tunnel.requestFailover(
+                                app,
+                                ServerRef(sourceId, node.id),
+                                node.name,
+                                "Server probe failed",
+                            )
+                        }
+                    }
             }
         }
     }
@@ -406,31 +497,30 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
                     withContext(Dispatchers.IO) {
                         val (next, info) = transform(old.profile)
                         check(next.sources.sumOf { it.nodes.size } <= 3000)
-                        val valid = next.nodes.map { it.id }.toSet()
-                        val fixed =
-                            next.copy(
-                                selected = if (next.selected in valid) next.selected else "",
-                            )
+                        val fixed = next.normalizedSelection()
                         val labels = if (fixed.sources === old.profile.sources &&
                             fixed.policy.language == old.profile.policy.language
                         ) old.serverLabels else ServerListLabels.from(fixed)
                         Vault.write(app, fixed)
                         Triple(fixed, info, labels)
                     }
+                val clearPing = policyAffectsPing(old.profile.policy, p.policy)
                 state.update {
+                    val nextPing =
+                        if (clearPing) emptyMap()
+                        else prunePingForProfile(it.ping, p)
+                    Tunnel.pingSnapshot = nextPing
                     it.copy(
                         profile = p,
                         serverLabels = serverLabels,
                         busy = false,
                         message = note,
-                        ping =
-                            if (p.policy != old.profile.policy) emptyMap()
-                            else prunePingForProfile(it.ping, p),
+                        ping = nextPing,
                         allPingProgress =
-                            if (p.policy != old.profile.policy || p.sources.isEmpty()) null
+                            if (clearPing || p.sources.isEmpty()) null
                             else it.allPingProgress,
                         sourcePingProgress =
-                            if (p.policy != old.profile.policy) emptyMap()
+                            if (clearPing) emptyMap()
                             else pruneSourcePingProgress(it.sourcePingProgress, p),
                     )
                 }
@@ -497,6 +587,12 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
             },
             {
                 Tunnel.autoRecoverRevoke = policy.autoRecoverRevoke
+                if (policy.serverLock) {
+                    failoverProbeJob?.cancel()
+                    Tunnel.cancelPendingAutoSwitchAndLock(app)
+                } else {
+                    Tunnel.autoSwitchGuard.setServerLock(false)
+                }
                 after()
                 if (wasConnected && !oldPolicy.tunnelConfigEquals(policy))
                     scheduleReconnect()
@@ -505,11 +601,36 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
         )
     }
 
-    fun select(id: String, after: () -> Unit) {
-        val wasConnected = Tunnel.live.value.phase == Phase.ON
+    /**
+     * Toggle Server lock live without disconnecting or wiping cached pings.
+     * Turning the lock back ON immediately cancels any pending failover probe
+     * or in-flight automatic switch.
+     */
+    fun setServerLock(enabled: Boolean) {
+        failoverProbeJob?.cancel()
+        val cancelledPending =
+            if (enabled) Tunnel.cancelPendingAutoSwitchAndLock(app)
+            else {
+                Tunnel.autoSwitchGuard.setServerLock(false)
+                false
+            }
+        val note = if (enabled && cancelledPending) "Server lock on · Automatic switch cancelled." else null
+        change(
+            "Could not save Server lock setting.",
+            { p -> p.copy(policy = p.policy.copy(serverLock = enabled)) to note },
+            allowConnected = true,
+        )
+    }
+
+    fun select(sourceId: String, id: String, after: () -> Unit) {
+        failoverProbeJob?.cancel()
+        Tunnel.autoSwitchGuard.cancelAll()
+        Tunnel.autoSwitchedRef.value = null
+        val phase = Tunnel.live.value.phase
+        val wasConnected = phase == Phase.ON || phase == Phase.STARTING
         change(
             "Could not save your selection.",
-            { p -> p.copy(selected = id) to null },
+            { p -> p.copy(selected = id, selectedSourceId = sourceId) to null },
             {
                 after()
                 if (wasConnected) Tunnel.reconnect(app, StopReason.RECONNECT_SERVER_SWITCH)
@@ -575,10 +696,14 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
      * first; every other config and source stays as it was.
      */
     fun removeNode(source: Source, node: Node) {
+        val live = Tunnel.live.value
+        val matchesLive =
+            live.phase != Phase.OFF &&
+                live.id == node.id &&
+                (live.sourceId.isBlank() || live.sourceId == source.id)
         if (
-            Tunnel.live.value.phase != Phase.OFF &&
-                (state.value.profile.selected == node.id ||
-                    Tunnel.live.value.id == node.id)
+            live.phase != Phase.OFF &&
+                (state.value.profile.isSelectedRow(source.id, node.id) || matchesLive)
         )
             Tunnel.stop(app, StopReason.SERVER_DELETED)
         change(
@@ -723,10 +848,11 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
                             nodes,
                             autoName = autoName,
                         )
+                    val selectFirst = p.nodes.isEmpty()
                     p.copy(
                         sources = listOf(src) + p.sources.filterNot { it.id == src.id },
-                        selected =
-                            if (p.nodes.isEmpty()) nodes.first().id else p.selected,
+                        selected = if (selectFirst) nodes.first().id else p.selected,
+                        selectedSourceId = if (selectFirst) src.id else p.selectedSourceId,
                     ) to info
                 }
             },
@@ -1111,20 +1237,18 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
                                     )
                                 if (merged.sources.sumOf { it.nodes.size } > 3000)
                                     throw ImportError("Total server limit (3,000) exceeded.")
-                                val valid = merged.nodes.map { it.id }.toSet()
-                                val normalized =
-                                    merged.copy(
-                                        selected = if (merged.selected in valid) merged.selected else ""
-                                    )
+                                val normalized = merged.normalizedSelection()
                                 val nextLabels = ServerListLabels.from(normalized)
                                 Vault.write(app, normalized)
                                 normalized to nextLabels
                             }
                         state.update { st ->
+                            val nextPing = prunePingForProfile(st.ping, fixed)
+                            Tunnel.pingSnapshot = nextPing
                             st.copy(
                                 profile = fixed,
                                 serverLabels = labels,
-                                ping = prunePingForProfile(st.ping, fixed),
+                                ping = nextPing,
                             )
                         }
                     }
@@ -1454,8 +1578,10 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
                                                         )
                                                     )
                                                 else st.sourcePingProgress
+                                            val nextPing = st.ping + updates
+                                            Tunnel.pingSnapshot = nextPing
                                             st.copy(
-                                                ping = st.ping + updates,
+                                                ping = nextPing,
                                                 allPingProgress = nextAll,
                                                 sourcePingProgress = nextSources,
                                             )
@@ -1481,7 +1607,12 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
                                 for (key in allKeys) settled.putIfAbsent(key, unavail)
                             }
                         }
-                        if (updates.isEmpty()) s else s.copy(ping = s.ping + updates)
+                        if (updates.isEmpty()) s
+                        else {
+                            val nextPing = s.ping + updates
+                            Tunnel.pingSnapshot = nextPing
+                            s.copy(ping = nextPing)
+                        }
                     }
                     completedNormally = true
                 } finally {
@@ -1529,6 +1660,14 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
                         if (all) scheduleAllPingSummaryClear(serial)
                         else if (sourceId != null) scheduleSourcePingSummaryClear(sourceId, serial)
                     }
+                    if (testEpoch.get() == epoch) {
+                        val snapshotPing = state.value.ping
+                        val snapshotProfile = state.value.profile
+                        Tunnel.pingSnapshot = snapshotPing
+                        viewModelScope.launch(Dispatchers.IO) {
+                            PingCache.write(app, snapshotPing, snapshotProfile)
+                        }
+                    }
                     for (key in plan.targetKeys) testOwners.remove(key, serial)
                 }
             }
@@ -1572,6 +1711,7 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        failoverProbeJob?.cancel()
         activeRefreshCall?.cancel()
         refreshJob?.cancel()
         cancelSummaryJobs()

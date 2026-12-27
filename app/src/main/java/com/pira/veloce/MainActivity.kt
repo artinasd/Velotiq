@@ -172,6 +172,7 @@ fun Veloce(vm: VeloceModel) {
         }
     }
     var plainDialog by remember { mutableStateOf(false) }
+    var unlockServerLockPrompt by remember { mutableStateOf(false) }
     var quickScanning by remember { mutableStateOf(false) }
     var httpImportPrompt by remember { mutableStateOf<Incoming?>(null) }
     var permissionPending by rememberSaveable { mutableStateOf(false) }
@@ -496,6 +497,8 @@ fun Veloce(vm: VeloceModel) {
                                         },
                                     ) {
                                         val chosenSourceId = ui.profile.initialServerSourceId
+                                        val effectiveSourceId =
+                                            session.sourceId.ifBlank { chosenSourceId }
                                         Home(
                                             ui.profile,
                                             session,
@@ -504,20 +507,26 @@ fun Veloce(vm: VeloceModel) {
                                             onQuickImport = ::quickImportClipboard,
                                             onQrImport = { if (!ui.busy) quickScanning = true },
                                             onSettings = { showSettings = true },
+                                            onToggleServerLock = { wantLocked ->
+                                                if (wantLocked) vm.setServerLock(true)
+                                                else unlockServerLockPrompt = true
+                                            },
                                             connectingSince = connectingSince,
                                             ping =
                                                 chosen?.takeIf {
                                                     it.id == session.id &&
                                                         !VpnProfiles.hasNoDelayTest(it)
                                                 }?.let { node ->
-                                                    ui.ping[pingKey(chosenSourceId, node.id)]
-                                                        ?: ui.profile.sources.firstNotNullOfOrNull { s ->
+                                                    if (effectiveSourceId.isNotEmpty())
+                                                        ui.ping[pingKey(effectiveSourceId, node.id)]
+                                                    else
+                                                        ui.profile.sources.firstNotNullOfOrNull { s ->
                                                             ui.ping[pingKey(s.id, node.id)]
                                                         }
                                                 },
                                             onPing = {
-                                                if (chosen != null && chosenSourceId.isNotEmpty())
-                                                    vm.measureNode(chosenSourceId, chosen)
+                                                if (chosen != null && effectiveSourceId.isNotEmpty())
+                                                    vm.measureNode(effectiveSourceId, chosen)
                                             },
                                             onPower = {
                                                 when (session.phase) {
@@ -688,6 +697,34 @@ fun Veloce(vm: VeloceModel) {
                     onRetry = vm::retryFailedRefresh,
                 )
             }
+            if (unlockServerLockPrompt)
+                AlertDialog(
+                    onDismissRequest = { unlockServerLockPrompt = false },
+                    title = { Text(tr(LocalLang.current, "Turn off Server lock?")) },
+                    text = {
+                        Text(
+                            tr(
+                                LocalLang.current,
+                                "Arq still retries your chosen server first after an interruption, and only switches to another available server if it fails. Healthy connections stay on your current server.",
+                            )
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                unlockServerLockPrompt = false
+                                vm.setServerLock(false)
+                            }
+                        ) {
+                            Text(tr(LocalLang.current, "Turn off"))
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { unlockServerLockPrompt = false }) {
+                            Text(tr(LocalLang.current, "Keep on"))
+                        }
+                    },
+                )
             if (plainDialog)
                 AlertDialog(
                     onDismissRequest = { plainDialog = false },

@@ -221,8 +221,17 @@ class ConnectionLogTest {
             .put("pid", 9)
             .put("phase", "OFF")
         assertFalse(PersistedSessionState.fromJson(legacyStateJson).desiredConnected)
-        val savedState = PersistedSessionState(desiredConnected = true)
-        assertTrue(PersistedSessionState.fromJson(savedState.toJson()).desiredConnected)
+        val savedState = PersistedSessionState(
+            desiredConnected = true,
+            serverId = "node-123",
+            serverSourceId = "sub-a",
+        )
+        val roundTripped = PersistedSessionState.fromJson(savedState.toJson())
+        assertTrue(roundTripped.desiredConnected)
+        assertEquals("node-123", roundTripped.serverId)
+        assertEquals("sub-a", roundTripped.serverSourceId)
+        assertEquals("", PersistedSessionState.fromJson(legacyStateJson).serverId)
+        assertEquals("", PersistedSessionState.fromJson(legacyStateJson).serverSourceId)
 
         val defaultPolicy = Policy()
         assertTrue(defaultPolicy.autoRecoverRevoke)

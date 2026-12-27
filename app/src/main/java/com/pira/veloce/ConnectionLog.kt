@@ -138,6 +138,8 @@ internal data class PersistedSessionState(
     val lastReason: String = "",
     val unseenError: String? = null,
     val desiredConnected: Boolean = false,
+    val serverId: String = "",
+    val serverSourceId: String = "",
 ) {
     fun toJson(): JSONObject =
         JSONObject()
@@ -152,6 +154,8 @@ internal data class PersistedSessionState(
             .put("lastReason", lastReason)
             .put("unseenError", unseenError ?: JSONObject.NULL)
             .put("desiredConnected", desiredConnected)
+            .put("serverId", serverId)
+            .put("serverSourceId", serverSourceId)
 
     companion object {
         fun fromJson(j: JSONObject): PersistedSessionState {
@@ -168,6 +172,8 @@ internal data class PersistedSessionState(
                 lastReason = j.optString("lastReason", ""),
                 unseenError = rawError,
                 desiredConnected = j.optBoolean("desiredConnected", false),
+                serverId = j.optString("serverId", ""),
+                serverSourceId = j.optString("serverSourceId", ""),
             )
         }
     }
@@ -477,6 +483,8 @@ object ConnectionLog {
         serverName: String,
         serverKind: String,
         serviceMode: String,
+        serverId: String = "",
+        serverSourceId: String = "",
     ) {
         runCatching {
             val now = System.currentTimeMillis()
@@ -499,6 +507,8 @@ object ConnectionLog {
                     lastReason = "",
                     unseenError = null,
                     desiredConnected = true,
+                    serverId = serverId,
+                    serverSourceId = serverSourceId,
                 )
             )
         }
@@ -512,6 +522,8 @@ object ConnectionLog {
         connectDurationMs: Long,
         mtu: Int,
         stack: String,
+        serverId: String = "",
+        serverSourceId: String = "",
     ) {
         runCatching {
             val now = System.currentTimeMillis()
@@ -532,6 +544,8 @@ object ConnectionLog {
                     serverKind = serverKind,
                     serviceMode = serviceMode,
                     desiredConnected = true,
+                    serverId = serverId.ifBlank { prev.serverId },
+                    serverSourceId = serverSourceId.ifBlank { prev.serverSourceId },
                 )
             )
         }
@@ -577,6 +591,9 @@ object ConnectionLog {
 
     fun shouldAutoRestartAfterKill(c: Context): Boolean =
         runCatching { storeOf(c).readState().desiredConnected }.getOrDefault(false)
+
+    internal fun readPersistedState(c: Context): PersistedSessionState =
+        runCatching { storeOf(c).readState() }.getOrDefault(PersistedSessionState())
 
     fun recordPostRevokeCheck(c: Context, otherVpnActive: Boolean, refinedSummary: String? = null) {
         runCatching {

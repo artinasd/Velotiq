@@ -806,6 +806,7 @@ object Core {
     @Volatile private var testRunning = false
     @Volatile private var testCancelled = false
     private val delayGeneration = AtomicLong()
+    private val tunnelGeneration = AtomicLong()
     @Volatile private var activeParallel: ParallelDelayRunner.Cancellation? = null
 
     /*
@@ -1892,6 +1893,8 @@ object Core {
             fun testAll(group: String, port: Int) {
                 for (node in nodes) {
                     if (testCancelled) record(node, reasonJson("Stopped"))
+                    else if (bgReady && p.serverLock && node.id != selectedId)
+                        record(node, reasonJson("Disconnect to test while Server lock is on"))
                     else record(node, testOne(node, group, port))
                 }
             }
@@ -2316,9 +2319,13 @@ object Core {
          * Belt and braces: explicitly select the chosen node once the
          * core accepts it, so traffic can never exit through the
          * balancer's fastest node instead of the user's server.
+         * Guarded by [tunnelGeneration] so a superseded thread can
+         * never switch a newer tunnel back to an old server.
          */
+        val gen = tunnelGeneration.incrementAndGet()
         Thread {
             repeat(40) {
+                if (tunnelGeneration.get() != gen || !bgReady) return@Thread
                 val ok =
                     runCatching {
                         val reply =
@@ -2470,6 +2477,7 @@ object Core {
 
     @Synchronized
     fun stopTunnel() {
+        tunnelGeneration.incrementAndGet()
         activePlatform = null
         runCatching { clearCoreStoppedListener() }
         synchronized(testCoreLifecycle) {
