@@ -94,8 +94,14 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        GpsSpoofing.initialize(this)
         if (savedInstanceState == null) acceptLink(intent)
         setContent { Veloce(vm) }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        GpsSpoofing.refresh()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -149,6 +155,7 @@ fun Veloce(vm: VeloceModel) {
         }
     }
     var showApps by rememberSaveable { mutableStateOf(false) }
+    var showGps by rememberSaveable { mutableStateOf(false) }
     var showLogs by rememberSaveable { mutableStateOf(false) }
     var plainDialog by remember { mutableStateOf(false) }
     var permissionPending by rememberSaveable { mutableStateOf(false) }
@@ -250,8 +257,9 @@ fun Veloce(vm: VeloceModel) {
         }
         lastImport = ui.imports
     }
-    BackHandler(enabled = tab != 0 || showApps || showLogs) {
+    BackHandler(enabled = tab != 0 || showApps || showLogs || showGps) {
         when {
+            showGps -> showGps = false
             showLogs -> showLogs = false
             showApps -> showApps = false
             else -> tab = 0
@@ -386,7 +394,7 @@ fun Veloce(vm: VeloceModel) {
                 ) {
                     Box(Modifier.weight(1f).widthIn(max = 680.dp).fillMaxWidth()) {
                         AnimatedContent(
-                            targetState = when { showLogs -> 5; showApps -> 4; else -> tab },
+                            targetState = when { showGps -> 6; showLogs -> 5; showApps -> 4; else -> tab },
                             transitionSpec = { fadeIn() togetherWith fadeOut() },
                             label = "Screen",
                         ) { index ->
@@ -481,9 +489,10 @@ fun Veloce(vm: VeloceModel) {
                                         vm.readApps()
                                         showApps = true
                                     }
-                                3 -> Settings(ui, vm)
+                                3 -> Settings(ui, vm) { showGps = true }
                                 4 -> Apps(ui, vm) { showApps = false }
                                 5 -> LogPage(ui.profile.policy, session) { showLogs = false }
+                                6 -> GpsGuide { showGps = false }
                             }
                         }
                         if (ui.busy)
@@ -491,7 +500,7 @@ fun Veloce(vm: VeloceModel) {
                                 Modifier.fillMaxWidth().align(Alignment.TopCenter)
                             )
                     }
-                    if (!showApps && !showLogs) Navigation(tab) { tab = it }
+                    if (!showApps && !showLogs && !showGps) Navigation(tab) { tab = it }
                 }
             }
             if (importing)

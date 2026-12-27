@@ -84,6 +84,7 @@ data class Session(
      * (which reconnect) clear it automatically.
      */
     val exit: ExitLocation? = null,
+    val vpn: Boolean = true,
 )
 
 /** Starts/stops the tunnel service and publishes Session state. */
@@ -194,6 +195,11 @@ class TunnelService : VpnService(), CorePlatform {
             startForeground(23, notification)
             foreground = true
         } else mgr.notify(23, notification)
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        GpsSpoofing.attachService(this)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -470,12 +476,14 @@ class TunnelService : VpnService(), CorePlatform {
                         TrafficStats.getUidRxBytes(uid),
                         TrafficStats.getUidTxBytes(uid),
                         selected.id,
+                        vpn = !proxyMode,
                     )
                 synchronized(this) {
                     if (ending || destroyed || token != attempt) return@execute
                     connecting = false
                     Tunnel.live.value = connected
                 }
+                GpsSpoofing.requestRefresh()
                 TunnelLogs.event("info", "Tunnel ready")
                 /*
                  * Once per connection, from the service (not the
@@ -521,6 +529,7 @@ class TunnelService : VpnService(), CorePlatform {
         ending = true
         ExitLocations.clearLookup()
         Tunnel.live.value = Session(Phase.STOPPING)
+        GpsSpoofing.requestRefresh()
         // All native teardown is performed on the same executor as startup.
         worker.execute {
             try {
@@ -588,6 +597,7 @@ class TunnelService : VpnService(), CorePlatform {
     }
 
     override fun onDestroy() {
+        GpsSpoofing.detachService(this)
         destroyed = true
         restartRequested = false
         if (connecting || running || ending) {

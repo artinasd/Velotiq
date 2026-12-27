@@ -27,6 +27,7 @@ jump straight to the guide you need.
 | [Region Routing](Region-Routing.md) | Iran, China, Russia, Afghanistan, Indonesia, Turkey, Brazil and Other regions; Off / Automatic / Custom modes, GeoSite and GeoIP lists, local DNS for regional domains |
 | [DNS](DNS.md) | Resolver, bootstrap DNS, FakeDNS, direct DNS and IP strategy |
 | [Per-App Proxy](Per-App-Proxy.md) | All / Exclude / Only modes and the app selection list |
+| [GPS Spoofing](GPS-Spoofing.md) | Optional Android mock location, setup, permissions and limitations |
 | [FAQ](FAQ.md) | Common problems and quick answers |
 
 ## Developer guides

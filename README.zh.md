@@ -36,6 +36,8 @@ Veloce 是一款原生 Android VPN 客户端，使用 Kotlin 和 Jetpack Compose
 
 ## 功能
 
+- **GPS 位置模拟（Android）** — 设置 › GPS 位置模拟，默认关闭。提供七种语言的设置指南并检查模拟位置权限；连接 VPN 后使用近似出口坐标模拟 GPS/网络位置，断开或关闭后恢复。模拟位置可被检测。[设置和限制](docs/GPS-Spoofing.md)。
+
 - **内置 Hiddify (x-ray, sing-box) 内核 v6.2.1 和 Aether 内核 v2.5.0** — 两个内核都以原生库形式包含在 APK 中，构建时下载并校验 SHA-256
 - **Aether WARP 配置** — 添加服务器 → Aether：无需服务器或配置文件即可通过 Cloudflare WARP 连接；内置 [Aether](https://github.com/CluvexStudio/Aether) 内核 v2.5.0（AGPL-3.0）会注册免费身份并扫描网关（MASQUE / WireGuard / Gool / Gool classic / MASQUE-in-MASQUE），可随时通过服务器行上的铅笔图标编辑。32 位 x86 无上游 Aether 二进制文件，因此不支持
 - **WireGuard、OpenConnect、OpenVPN、IKEv2、SSTP、MASQUE 和 Tailscale 配置** — 添加服务器 → VPN：完整表单（WireGuard 密钥/地址/允许的 IP/保活；服务器、类型/传输、用户名/密码、认证组、标识、预共享密钥、CA/客户端证书、OpenVPN TLS 密钥；SSTP 主机头/EAP 标识/认证方法/MPPE；自定义 MASQUE CONNECT-IP 的 HTTP 版本、路径和隧道地址——你自己的 MASQUE 服务器，与 Aether WARP 分开；Tailscale 认证密钥、控制 URL、主机名、出口节点和路由选项，节点身份保存在设备上），作为端点在 Hiddify (x-ray, sing-box) 核心内运行，支持所有 ABI，可通过服务器行上的铅笔图标编辑，并可在编辑界面确认后删除；`.ovpn`（没有保存凭据的 `auth-user-pass` 配置会在连接时询问用户名和密码）、strongSwan `.sswan`、Apple `.mobileconfig` 和 AnyConnect XML 配置文件可从文件/文本选项卡导入

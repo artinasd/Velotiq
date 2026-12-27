@@ -138,6 +138,7 @@ private fun Save(ui: ScreenState, changed: Boolean, action: () -> Unit) {
 /** The Routing screen: region routing, rules, LAN sharing. */
 @Composable
 fun Routing(ui: ScreenState, vm: VeloceModel, openApps: () -> Unit) {
+    val context = LocalContext.current
     val p = ui.profile.policy
     var d by remember(p) { mutableStateOf(p) }
     LaunchedEffect(d) {
@@ -278,6 +279,7 @@ fun Routing(ui: ScreenState, vm: VeloceModel, openApps: () -> Unit) {
         }
         LanShareCard(d) { d = it }
         Save(ui, d != p) {
+            GpsSpoofing.setEnabled(context, false)
             // Reset saves the default explicitly right away (queued
             // behind any in-flight autosave), never only via the
             // debounce effect.
@@ -427,7 +429,7 @@ private fun Options(title: String, options: List<String>, value: String, onPick:
 
 /** The Settings screen (see the file header). */
 @Composable
-fun Settings(ui: ScreenState, vm: VeloceModel) {
+fun Settings(ui: ScreenState, vm: VeloceModel, openGpsGuide: () -> Unit) {
     val p = ui.profile.policy
     val context = LocalContext.current
     var d by remember(p) { mutableStateOf(p) }
@@ -541,6 +543,7 @@ fun Settings(ui: ScreenState, vm: VeloceModel) {
                 )
             }
         }
+        GpsSettingsCard(openGpsGuide)
         CardBox {
             Label(tr(LocalLang.current, "DNS resolver"))
             Row(
@@ -984,6 +987,7 @@ fun Settings(ui: ScreenState, vm: VeloceModel) {
             Toggle("Motion", "Animate the home screen", d.motion) { d = d.copy(motion = it) }
         }
         Save(ui, d != p) {
+            GpsSpoofing.setEnabled(context, false)
             // Reset saves the default explicitly right away (queued
             // behind any in-flight autosave), never only via the
             // debounce effect.

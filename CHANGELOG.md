@@ -16,6 +16,16 @@ Versions follow [Semantic Versioning](https://semver.org).
 
 ---
 
+## [1.0.63] - 2026-12-27
+
+### Added
+- **GPS Spoofing** in Settings (off by default): Android framework mock
+  GPS and network locations follow the approximate VPN exit coordinates
+  when explicitly enabled. Includes a full-screen, seven-language
+  manufacturer-aware setup guide, automatic permission/active-status checks,
+  and restoration on disable or disconnect. Mock locations remain detectable;
+  see [GPS Spoofing](docs/GPS-Spoofing.md).
+
 ## [1.0.62] - 2026-12-27
 
 ### Fixed
