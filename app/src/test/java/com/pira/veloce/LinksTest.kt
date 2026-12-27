@@ -28,6 +28,33 @@ class LinksTest {
     }
 
     @Test
+    fun subscriptionFragmentIsStripped() {
+        // Providers append labels after '#'; the fragment is never
+        // sent to the server, so the link imports without it.
+        assertEquals(
+            "https://example.org/sub.txt",
+            Subscriptions.checked("https://example.org/sub.txt#(Provider.t.me)").toString(),
+        )
+        assertEquals(
+            "https://example.org/sub.txt",
+            Subscriptions.checked("https://example.org/sub.txt#").toString(),
+        )
+        assertEquals(
+            "https://example.org/sub.txt?x=1",
+            Subscriptions.checked("https://example.org/sub.txt?x=1#name").toString(),
+        )
+        assertEquals(
+            "https://example.org/sub.txt",
+            Subscriptions.read("veloce://https://example.org/sub.txt#(Provider)")?.url,
+        )
+        assertEquals(
+            "https://example.org/sub.txt",
+            Subscriptions.read(Subscriptions.create("https://example.org/sub.txt#name", "N"))
+                ?.url,
+        )
+    }
+
+    @Test
     fun rejectOtherSchemes() {
         for (x in
             listOf(

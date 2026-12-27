@@ -18,12 +18,23 @@ data class Incoming(val url: String, val name: String = "")
 object Subscriptions {
     fun checked(raw: String): HttpUrl {
         val text = raw.trim()
-        require(text.length in 1..8192 && text.none { it.isISOControl() || it == '\\' })
+        require(
+            text.length in 1..8192 &&
+                text.none { it.isISOControl() } &&
+                text.substringBefore('#').none { it == '\\' }
+        )
         require(text.startsWith("http://", true) || text.startsWith("https://", true))
         val u = requireNotNull(text.toHttpUrlOrNull())
-        require(u.username.isEmpty() && u.password.isEmpty() && u.fragment == null)
+        require(u.username.isEmpty() && u.password.isEmpty())
         require(u.host.isNotBlank() && u.port in 1..65535)
-        return u
+        /*
+         * Providers often append a label after '#', as in
+         * ".../sub.txt#(Provider.t.me)" or a bare trailing '#'.
+         * A fragment is client-side only and is never sent to the
+         * server, so accept the link and store and fetch it
+         * without the fragment instead of rejecting it.
+         */
+        return u.newBuilder().fragment(null).build()
     }
 
     private fun decode(s: String) = URLDecoder.decode(s.replace("+", "%2B"), "UTF-8")

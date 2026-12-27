@@ -14,9 +14,15 @@ Versions follow [Semantic Versioning](https://semver.org).
 
 ---
 
-## Unreleased
+## [1.0.66] - 2026-12-27
 
 ### Fixed
+- Subscription links carrying a `#` fragment import again: providers
+  append labels such as `.../sub.txt#(Provider.t.me)` (or a bare
+  trailing `#`), and the fragment — client-side only, never sent to
+  the server — is now stripped instead of rejecting the whole link.
+  The stored subscription URL is the clean link without the fragment,
+  matching Desktop.
 - OpenVPN .ovpn import now reads the legacy `ncp-ciphers` list
   (Windscribe and other providers) as `data_ciphers`, matching
   Desktop; large `reneg-sec` values already imported on Android.
