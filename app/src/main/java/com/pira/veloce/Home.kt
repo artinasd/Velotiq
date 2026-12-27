@@ -315,6 +315,7 @@ fun Home(
     onQuickImport: () -> Unit = {},
     onQrImport: () -> Unit = {},
     onSettings: () -> Unit = {},
+    onLogs: () -> Unit = {},
     onToggleServerLock: (Boolean) -> Unit = {},
 ) {
     val lang = LocalLang.current
@@ -377,6 +378,7 @@ fun Home(
                 onQrImport = onQrImport,
                 onAdd = onAdd,
                 onSettings = onSettings,
+                onLogs = onLogs,
             )
             HomeStatusBar(
                 statusText = tr(lang, status).uppercase(),
@@ -647,11 +649,12 @@ private fun HomeTopBar(
     onQrImport: () -> Unit,
     onAdd: () -> Unit,
     onSettings: () -> Unit,
+    onLogs: () -> Unit,
 ) {
     Layout(
         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
         content = {
-            HomeBrandLockup(palette)
+            HomeBrandLockup(palette, lang, onLogs)
             HomeToolbarActions(
                 lang = lang,
                 busy = busy,
@@ -703,7 +706,7 @@ private fun HomeTopBar(
 }
 
 @Composable
-private fun HomeBrandLockup(palette: HomeHeaderPalette) {
+private fun HomeBrandLockup(palette: HomeHeaderPalette, lang: String, onLogs: () -> Unit) {
     val byline =
         remember(palette.bylineWord, palette.bylineBrand) {
             buildAnnotatedString {
@@ -726,7 +729,12 @@ private fun HomeBrandLockup(palette: HomeHeaderPalette) {
         }
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         Row(
-            modifier = Modifier.heightIn(min = 48.dp),
+            modifier = Modifier.heightIn(min = 48.dp).combinedClickable(
+                onClick = {},
+                onDoubleClick = onLogs,
+                onLongClick = onLogs,
+                onLongClickLabel = tr(lang, "Connection logs"),
+            ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {

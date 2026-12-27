@@ -13,8 +13,14 @@
  *   alone             -> Psiphon
  *   server-after      -> Psiphon -> chosen sing-box server (any protocol)
  *   psiphon-after     -> chosen sing-box server -> Psiphon
+ *   tor-after-psiphon -> Psiphon (child SOCKS5) -> Tor profile
+ *   psiphon-after-tor -> Tor profile -> Psiphon (core psiphon
+ *                        outbound detouring through Tor)
  *   aether-after      -> Psiphon -> Aether (WARP)
  *   psiphon-aether    -> Aether (WARP) -> Psiphon
+ * The explicit Tor modes arrived in 1.0.62: since 1.0.61 the
+ * server modes silently accepted a Tor partner, but the labels
+ * never said so. The legacy modes keep accepting it.
  */
 package com.pira.veloce
 
@@ -40,7 +46,14 @@ data class PsiphonSettings(
             .put("partnerName", partnerName)
 
     val needsServer get() = mode in setOf("server-after", "psiphon-after")
+    val needsTor
+        get() = mode in setOf("tor-after-psiphon", "psiphon-after-tor")
     val needsAether get() = mode in setOf("aether-after", "psiphon-aether")
+    val needsPartner get() = mode != "alone"
+
+    /** Psiphon is the exit via the core outbound (no child). */
+    val exitsViaCoreOutbound
+        get() = mode in setOf("psiphon-after", "psiphon-after-tor")
 
     /**
      * Modes whose final exit is the child process's SOCKS5 port, so a
@@ -69,7 +82,11 @@ data class PsiphonSettings(
 object Psiphon {
     const val VERSION = "2.0.44"
     val MODES =
-        listOf("alone", "server-after", "psiphon-after", "aether-after", "psiphon-aether")
+        listOf(
+            "alone", "server-after", "psiphon-after",
+            "tor-after-psiphon", "psiphon-after-tor",
+            "aether-after", "psiphon-aether",
+        )
 
     /**
      * Psiphon egress countries offered in the exit-country select box
@@ -127,7 +144,7 @@ object Psiphon {
             return "Invalid Psiphon region"
         if (s.transport !in setOf("auto", "cdn", "direct"))
             return "Invalid Psiphon transport"
-        if ((s.needsServer || s.needsAether) && s.partnerId.isBlank())
+        if (s.needsPartner && s.partnerId.isBlank())
             return "Choose the other hop for this Psiphon chain"
         return ""
     }
@@ -146,12 +163,13 @@ object Psiphon {
 
     /**
      * Translated-message key explaining why Psiphon cannot run, or "".
-     * Psiphon-after-server needs no child process (the sing-box core's
-     * psiphon outbound), so it also works where no helper binary ships.
+     * Psiphon-after-server/Tor needs no child process (the sing-box
+     * core's psiphon outbound), so it also works where no helper
+     * binary ships.
      */
     fun unavailableReason(c: Context, settings: PsiphonSettings): String =
         when {
-            settings.mode == "psiphon-after" -> ""
+            settings.exitsViaCoreOutbound -> ""
             !Aether.cpuSupported() ->
                 "Psiphon is not available on this CPU architecture. Other servers still work."
             !Aether.binary(c).isFile || !binary(c).isFile ->
@@ -187,7 +205,8 @@ object Psiphon {
         common += "--native-lib-dir"
         common += nativeDir
         return when (settings.mode) {
-            "alone", "server-after" ->
+            // Psiphon first hop: alone, before a server, before Tor.
+            "alone", "server-after", "tor-after-psiphon" ->
                 listOf(
                     "--bind", "127.0.0.1:$bindPort",
                     "--config", configPath,

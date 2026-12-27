@@ -33,6 +33,9 @@ val TorModeLabels =
         "alone" to "Tor alone",
         "server-after" to "Server after Tor",
         "tor-after" to "Tor after server",
+        "psiphon-after-tor" to "Psiphon after Tor",
+        "tor-after-psiphon" to "Tor after Psiphon",
+        "aether-after-tor" to "Aether after Tor",
         "tor-aether" to "Tor after Aether",
     )
 
@@ -44,6 +47,12 @@ fun torModeDesc(mode: String): String =
             "Tor carries you to your chosen server (any protocol); traffic exits through that server. Use it when your server is filtered but Tor still works."
         "tor-after" ->
             "Your chosen server carries Tor; traffic exits through Tor. Use it when Tor itself is filtered but your server still works."
+        "psiphon-after-tor" ->
+            "Tor carries Psiphon; traffic exits through Psiphon. Use it when Psiphon itself is filtered but Tor still works."
+        "tor-after-psiphon" ->
+            "Psiphon carries Tor; traffic exits through Tor. Use it when Tor itself is filtered but Psiphon still works."
+        "aether-after-tor" ->
+            "Tor carries the Aether (WARP) tunnel; traffic exits through Cloudflare WARP."
         "tor-aether" ->
             "Aether (WARP) carries Tor; traffic exits through Tor."
         else -> ""
@@ -61,7 +70,7 @@ fun TorForm(
         Text(
             tr(
                 LocalLang.current,
-                "Tor is a free anonymity network. Chain it with your own server or Aether when one of them is filtered.",
+                "Tor is a free anonymity network. Chain it with your own server, Psiphon or Aether when one of them is filtered.",
             ),
             color = Mist,
             fontSize = 13.sp,
@@ -76,20 +85,38 @@ fun TorForm(
             fontSize = 13.sp,
             lineHeight = 19.sp,
         )
-        if (value.needsServer || value.needsAether) {
+        if (value.needsPartner) {
             val partners =
                 profile.nodes.filter {
-                    if (value.needsAether) Aether.isAether(it)
-                    else Psiphon.isServerPartner(it)
+                    when {
+                        value.needsAether -> Aether.isAether(it)
+                        value.needsPsiphon -> Psiphon.isPsiphon(it)
+                        // Server-after Tor also accepts Psiphon
+                        // and Aether as the exit; Tor-after also
+                        // accepts Psiphon as the first hop. A
+                        // partner with its own chain is listed too
+                        // and runs alone as one hop here.
+                        value.mode == "server-after" ->
+                            Psiphon.isServerPartner(it) ||
+                                Psiphon.isPsiphon(it) ||
+                                Aether.isAether(it)
+                        else ->
+                            Psiphon.isServerPartner(it) ||
+                                Psiphon.isPsiphon(it)
+                    }
                 }
             if (partners.isEmpty())
                 Text(
                     tr(
                         LocalLang.current,
-                        if (value.needsAether)
-                            "Add an Aether profile first, then chain Tor with it."
-                        else
-                            "Add a server first (any protocol), then chain Tor with it.",
+                        when {
+                            value.needsAether ->
+                                "Add an Aether profile first, then chain Tor with it."
+                            value.needsPsiphon ->
+                                "Add a Psiphon profile first, then chain Tor with it."
+                            else ->
+                                "Add a server first (any protocol), a Psiphon or an Aether profile, then chain Tor with it."
+                        },
                     ),
                     color = Coral,
                     fontSize = 13.sp,
@@ -97,9 +124,15 @@ fun TorForm(
                 )
             else
                 PsiphonPick(
-                    if (value.needsAether) "Aether profile" else "Server",
+                    when {
+                        value.needsAether -> "Aether profile"
+                        value.needsPsiphon -> "Psiphon profile"
+                        else -> "Other config"
+                    },
                     value.partnerId,
-                    partners.map { it.id to (it.name + " · " + it.displayKind) },
+                    partners.map {
+                        it.id to chainPartnerLabel(it, LocalLang.current)
+                    },
                     enabled,
                 ) { id ->
                     val partner = partners.find { it.id == id }
@@ -110,6 +143,14 @@ fun TorForm(
                         )
                     )
                 }
+            val chosen = profile.nodes.find { it.id == value.partnerId }
+            if (chosen != null && Chain.isChained(chosen))
+                Text(
+                    tr(LocalLang.current, ChainPartnerAloneNote),
+                    color = Mist,
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                )
         }
         PsiphonCountryPick(value.exitCountry, enabled) {
             change(value.copy(exitCountry = it))

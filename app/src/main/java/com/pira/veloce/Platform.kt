@@ -52,97 +52,160 @@ import com.hiddify.core.NetworkInterface as CoreNetworkInterface
 
 /** Tracks the default network for the core. */
 object NetMonitor {
-    /**
-     * Ported from hiddify-app DefaultNetworkListener/DefaultNetworkMonitor:
-     * track THE default network (best-matching / requestNetwork), not any
-     * internet network, on its own handler thread.
-     */
     @Volatile var defaultNetwork: Network? = null
-    @Volatile private var listener: InterfaceUpdateListenerRef? = null
-    @Volatile private var callback: ConnectivityManager.NetworkCallback? = null
-    @Volatile private var lastLoggedInterface: String? = null
+        private set
+    private var listener: InterfaceUpdateListenerRef? = null
+    private var callback: ConnectivityManager.NetworkCallback? = null
+    private var manager: ConnectivityManager? = null
+    private var appContext: Context? = null
+    private var lastInterface: InterfaceSnapshot? = null
+    private var lastLoggedInterface: String? = null
+    private data class InterfaceSnapshot(val name: String, val index: Int, val metered: Boolean)
     private val handler by lazy {
-        android.os.Handler(android.os.HandlerThread("DefaultNetworkListener").apply { start() }.looper)
+        android.os.Handler(android.os.HandlerThread("VeloceNetwork").apply { start() }.looper)
     }
 
-    fun start(c: Context) {
-        val cm = c.getSystemService(ConnectivityManager::class.java) ?: return
-        if (Build.VERSION.SDK_INT >= 23) defaultNetwork = cm.activeNetwork
-        if (callback != null) return
-        val cb =
-            object : ConnectivityManager.NetworkCallback() {
-                override fun onAvailable(network: Network) {
-                    defaultNetwork = network
-                    push(c, network)
-                }
+    private fun physical(cm: ConnectivityManager, network: Network?): Boolean {
+        val caps = network?.let { cm.getNetworkCapabilities(it) } ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
+            !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+    }
 
-                override fun onCapabilitiesChanged(
-                    network: Network,
-                    caps: NetworkCapabilities,
-                ) {
-                    if (defaultNetwork == network) push(c, network)
-                }
-
-                override fun onLost(network: Network) {
-                    if (defaultNetwork == network) {
-                        defaultNetwork = null
-                        if (Tunnel.live.value.phase != Phase.OFF) {
-                            ConnectionLog.recordEvent(c, "NET_LOST", "prevIface=${lastLoggedInterface ?: "none"}")
-                        }
-                        push(c, null)
-                    }
-                }
+    // Some MIUI/HyperOS versions briefly report the just-created VPN as
+    // activeNetwork. Never use that network for protected sockets or bootstrap DNS.
+    private fun choose(cm: ConnectivityManager, preferred: Network? = null, lost: Network? = null): Network? {
+        val active = cm.activeNetwork
+        if (active != lost && physical(cm, active)) return active
+        if (preferred != lost && physical(cm, preferred)) return preferred
+        if (defaultNetwork != lost && physical(cm, defaultNetwork)) return defaultNetwork
+        return cm.allNetworks.filter { it != lost && physical(cm, it) }
+            .maxByOrNull {
+                val caps = cm.getNetworkCapabilities(it)
+                (if (caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true) 4 else 0) +
+                    (if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true) 2 else 0)
             }
+    }
+
+    @Synchronized
+    fun start(c: Context) {
+        if (callback != null) return
+        val cm = c.getSystemService(ConnectivityManager::class.java) ?: return
+        manager = cm
+        appContext = c.applicationContext
+        defaultNetwork = choose(cm)
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) = changed(this, network)
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) =
+                changed(this, network)
+            override fun onLinkPropertiesChanged(network: Network, properties: android.net.LinkProperties) =
+                changed(this, network)
+            override fun onLost(network: Network) = changed(this, lost = network)
+        }
         callback = cb
-        val request =
-            NetworkRequest.Builder()
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
-                .build()
+        val request = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .build()
         runCatching {
             when {
-                Build.VERSION.SDK_INT >= 31 ->
-                    cm.registerBestMatchingNetworkCallback(request, cb, handler)
-                Build.VERSION.SDK_INT >= 28 -> cm.requestNetwork(request, cb, handler)
-                Build.VERSION.SDK_INT >= 26 -> cm.registerDefaultNetworkCallback(cb, handler)
-                else -> cm.registerDefaultNetworkCallback(cb)
+                Build.VERSION.SDK_INT >= 31 -> cm.registerBestMatchingNetworkCallback(request, cb, handler)
+                Build.VERSION.SDK_INT >= 26 -> cm.registerNetworkCallback(request, cb, handler)
+                else -> cm.registerNetworkCallback(request, cb)
             }
+        }.onFailure {
+            // Permit a future registration retry, and retain the current physical network.
+            callback = null
         }
     }
 
+    @Synchronized
+    private fun changed(source: ConnectivityManager.NetworkCallback, preferred: Network? = null, lost: Network? = null) {
+        if (callback !== source) return
+        val cm = manager ?: return
+        val previous = defaultNetwork
+        defaultNetwork = choose(cm, preferred, lost)
+        val context = appContext
+        if (context != null && lost != null && lost == previous && Tunnel.live.value.phase != Phase.OFF) {
+            ConnectionLog.recordEvent(context, "NET_LOST", "prevIface=" + (lastLoggedInterface ?: "none"))
+        }
+        schedulePush()
+    }
+
+    @Synchronized
+    fun currentNetwork(): Network? {
+        val cm = manager ?: return null
+        if (!physical(cm, defaultNetwork)) defaultNetwork = choose(cm)
+        return defaultNetwork
+    }
+
+    @Synchronized
     fun setListener(c: Context, value: InterfaceUpdateListenerRef?) {
         val previous = listener
         listener = value
+        lastInterface = null
         if (previous !== value) runCatching { previous?.close() }
-        push(c, defaultNetwork)
+        schedulePush()
     }
 
-    private fun push(c: Context, network: Network?) {
+    @Synchronized
+    fun clearListener(value: InterfaceUpdateListenerRef?) {
+        if (listener !== value) return
+        listener = null
+        lastInterface = null
+        runCatching { value?.close() }
+    }
+
+    private val pushTask = Runnable { push() }
+
+    // Coalesce bursts of link/capability callbacks and do not sleep in
+    // the Android connectivity callback (or call native code under it).
+    private fun schedulePush() {
+        handler.removeCallbacks(pushTask)
+        handler.post(pushTask)
+    }
+
+    @Synchronized
+    private fun push() {
         val target = listener ?: return
-        runCatching {
-            if (network == null) {
-                if (Tunnel.live.value.phase != Phase.OFF && lastLoggedInterface != "none") {
-                    lastLoggedInterface = "none"
-                    ConnectionLog.recordEvent(c, "NET_CHANGED", "iface=none")
-                }
-                target.updateDefaultInterface("", -1, false, false)
+        val cm = manager ?: return
+        val network = defaultNetwork
+        val snapshot = if (network == null) InterfaceSnapshot("", -1, false) else {
+            val name = cm.getLinkProperties(network)?.interfaceName ?: return
+            val index = runCatching { NetworkInterface.getByName(name)?.index }.getOrNull()
+            if (index == null) {
+                handler.postDelayed(pushTask, 150)
                 return
             }
-            val cm = c.getSystemService(ConnectivityManager::class.java) ?: return
-            val name = cm.getLinkProperties(network)?.interfaceName ?: return
-            if (Tunnel.live.value.phase != Phase.OFF && lastLoggedInterface != name) {
-                lastLoggedInterface = name
-                ConnectionLog.recordEvent(c, "NET_CHANGED", "iface=$name", includeSnapshot = true)
-            }
-            repeat(10) {
-                val index = NetworkInterface.getByName(name)?.index
-                if (index != null) {
-                    target.updateDefaultInterface(name, index, false, false)
-                    return
-                }
-                Thread.sleep(100)
-            }
+            val caps = cm.getNetworkCapabilities(network)
+            InterfaceSnapshot(name, index,
+                caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == false)
         }
+        val iface = snapshot.name.ifEmpty { "none" }
+        val context = appContext
+        if (context != null && Tunnel.live.value.phase != Phase.OFF && lastLoggedInterface != iface) {
+            lastLoggedInterface = iface
+            ConnectionLog.recordEvent(context, "NET_CHANGED", "iface=$iface", includeSnapshot = iface != "none")
+        }
+        if (snapshot == lastInterface) return
+        runCatching {
+            target.updateDefaultInterface(snapshot.name, snapshot.index, snapshot.metered, false)
+            lastInterface = snapshot
+        }
+    }
+
+    @Synchronized
+    fun stop(c: Context) {
+        val cm = manager
+        callback?.let { cb -> runCatching { cm?.unregisterNetworkCallback(cb) } }
+        callback = null
+        defaultNetwork = null
+        manager = null
+        appContext = null
+        lastLoggedInterface = null
+        handler.removeCallbacks(pushTask)
+        clearListener(listener)
     }
 }
 
@@ -152,7 +215,7 @@ object LocalResolver : LocalDNSTransport {
 
     override suspend fun exchange(message: ByteArray): LocalDNSExchangeResult {
         check(Build.VERSION.SDK_INT >= 29) { "raw DNS exchange needs Android 10" }
-        val network = NetMonitor.defaultNetwork ?: error("no default network")
+        val network = NetMonitor.currentNetwork() ?: error("no physical network")
         return query(
             onAnswer = { answer: ByteArray, rcode -> LocalDNSExchangeResult(answer, rcode, 0) },
             onErrno = { errno -> LocalDNSExchangeResult(ByteArray(0), 0, errno) },
@@ -161,7 +224,7 @@ object LocalResolver : LocalDNSTransport {
                 .rawQuery(
                     network,
                     message,
-                    DnsResolver.FLAG_NO_RETRY,
+                    0,
                     Dispatchers.IO.asExecutor(),
                     signal,
                     callback,
@@ -170,7 +233,7 @@ object LocalResolver : LocalDNSTransport {
     }
 
     override suspend fun lookup(network: String, domain: String): LocalDNSLookupResult {
-        val net = NetMonitor.defaultNetwork ?: error("no default network")
+        val net = NetMonitor.currentNetwork() ?: error("no physical network")
         if (Build.VERSION.SDK_INT < 29) {
             val answer =
                 try {
@@ -178,7 +241,14 @@ object LocalResolver : LocalDNSTransport {
                 } catch (_: UnknownHostException) {
                     return LocalDNSLookupResult(emptyList(), 3, 0)
                 }
-            return LocalDNSLookupResult(answer.mapNotNull { it.hostAddress }, 0, 0)
+            val filtered = answer.filter {
+                when {
+                    network.endsWith("4") -> it is java.net.Inet4Address
+                    network.endsWith("6") -> it is Inet6Address
+                    else -> true
+                }
+            }
+            return LocalDNSLookupResult(filtered.mapNotNull { it.hostAddress }, 0, 0)
         }
         val type =
             when {
@@ -198,7 +268,7 @@ object LocalResolver : LocalDNSTransport {
                         net,
                         domain,
                         type,
-                        DnsResolver.FLAG_NO_RETRY,
+                        0,
                         Dispatchers.IO.asExecutor(),
                         signal,
                         callback,
@@ -208,7 +278,7 @@ object LocalResolver : LocalDNSTransport {
                     .query(
                         net,
                         domain,
-                        DnsResolver.FLAG_NO_RETRY,
+                        0,
                         Dispatchers.IO.asExecutor(),
                         signal,
                         callback,
@@ -233,10 +303,11 @@ object LocalResolver : LocalDNSTransport {
     ) =
         object : DnsResolver.Callback<T> {
             override fun onAnswer(answer: T, rcode: Int) {
-                continuation.resume(onAnswer(answer, rcode))
+                if (continuation.isActive) continuation.resume(onAnswer(answer, rcode))
             }
 
             override fun onError(error: DnsResolver.DnsException) {
+                if (!continuation.isActive) return
                 val cause = error.cause
                 if (cause is ErrnoException) continuation.resume(onErrno(cause.errno))
                 else continuation.resumeWithException(error)
@@ -279,8 +350,7 @@ interface CorePlatform : PlatformInterface {
     }
 
     override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListenerRef?) {
-        NetMonitor.setListener(appContext, null)
-        listener?.close()
+        NetMonitor.clearListener(listener)
     }
 
     override fun getInterfaces(): List<CoreNetworkInterface> {
@@ -289,6 +359,8 @@ interface CorePlatform : PlatformInterface {
         return cm.allNetworks.mapNotNull { network ->
             val lp = cm.getLinkProperties(network) ?: return@mapNotNull null
             val caps = cm.getNetworkCapabilities(network) ?: return@mapNotNull null
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ||
+                !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) return@mapNotNull null
             val name = lp.interfaceName ?: return@mapNotNull null
             val iface = ifaces.find { it.name == name } ?: return@mapNotNull null
             val type =

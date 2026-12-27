@@ -42,13 +42,14 @@ Veloce 是一款原生 Android VPN 客户端，使用 Kotlin 和 Jetpack Compose
 - **本地订阅** — 没有 URL 的命名分组：通过**服务器 → 来源 → 新建订阅 → 本地**创建（或选**外部链接**添加订阅 URL，会打开预选 URL 类型的添加服务器窗口），然后逐个或以列表形式向其中添加配置（粘贴、文件、QR、手动、Aether、VPN、Psiphon、Tor）；每次本地导入都会询问配置属于哪个本地订阅；打开**服务器**时会定位到所选配置所属的订阅（可随时切换标签），重名的服务器会按原名显示，不添加任何编号
 - ✏️ **所有协议均可手动添加和铅笔编辑** — WireGuard、OpenConnect、OpenVPN、IKEv2、SSTP、MASQUE、Tailscale、AmneziaWG、WARP、Tunnel 端点和所有代理协议（SSH、Juicity、Mieru、ShadowQUIC、Sudoku、TrustTunnel、DNSTT、MasterDNS、Soar、GooseRelay、Call、Bond、MASQUE (WARP)、旧版 WireGuard 和 Xray）逐字段填写，支持 Xray 传输（XHTTP、XDRIVE、mKCP、raw）、FinalMask、RMUX 多路复用和 VLESS Encryption；每个服务器（包括 VLESS）都可原地编辑，并可在其编辑界面确认后删除
 - 🌀 **Psiphon 与代理链** — 免费 Psiphon 单独使用，或将任意服务器（VLESS、VMess、Trojan、Shadowsocks、Hysteria2、TUIC、WireGuard 等）或 Aether 串联在 Psiphon 之前/之后，保存为 Psiphon 配置（连接时从不询问）；出口国家可从本地化下拉框中选择
+- 🔗 **通用链式连接 (1.0.61，1.0.62 补全)** — 每个配置都可在自己的添加/编辑表单中携带一个可选的第二跳，**默认为单独使用**：此配置位于任何其他已保存配置之后/之前（所有协议和端点，以及 Aether、Psiphon 和 Tor 配置——自带链式连接的伙伴也会列出，并在此链中作为单独一跳运行，其已保存的链不会被更改），包括通过 `--upstream` 将 Aether 作为服务器/Tor 之后的出口，以及 Tor 与 Psiphon 表单中明确的 **Tor 之后接 Psiphon** / **Psiphon 之后接 Tor** / **Tor 之后接 Aether** 方向；被阻止的组合会在表单中说明（[docs/Chaining.md](docs/Chaining.md)）
 - 🌗 **深色 / 浅色主题** — 设置 → 外观，全应用生效并记住选择
 - 🧅 **Tor 配置与链** — 添加服务器 → Tor：免费 Tor 单独使用（捆绑 Tor 0.4.9.18 二进制；32 位 x86 不支持），或串联为 Tor → 服务器、服务器 → Tor、Aether (WARP) → Tor，保存为 Tor 配置；可选出口国家和网桥行——通过捆绑的 lyrebird 支持 obfs4、WebTunnel 和 Snowflake 网桥。网桥是可选的——如果你的网络过滤 Tor，Tor 表单可以自动获取网桥（网桥类型 obfs4/WebTunnel/Snowflake/meek-azure/vanilla 加 IPv6 复选框，与 bridges.torproject.org/options 一致；如果 BridgeDB 要求验证码，Veloce 不会绕过它，而是改用 Tor 的公开默认网桥，或请你在浏览器中完成验证码后粘贴），也可以从 Tor 项目的 Telegram 机器人 [@GetBridgesBot](https://t.me/GetBridgesBot)（或 Tor 表单中的 **在 Telegram 打开 @GetBridgesBot** 按钮） 获取免费网桥行，并粘贴到 Tor 配置中
 - **VPN / 代理服务模式** — 设置 → 服务模式：VPN（默认，Android VpnService 隧道）或代理（无隧道；本地 SOCKS5/HTTP 混合入站监听你的自定义端口，其他应用手动指向它），选择和端口会被记住
 - **自定义路由规则** — 路由 → 自定义路由规则：按域名后缀/关键词、IP/CIDR、端口或范围、Android 包名和进程名（如支持）自定规则，分别路由到代理、直连或阻止，可排序（第一个匹配生效）并启用/禁用，在区域路由之前应用
 - **LAN / Wi-Fi 共享** — 路由 → LAN 共享：将代理共享给其他设备，可选混合 SOCKS5+HTTP、仅 SOCKS5 或仅 HTTP，自定义端口，绑定所有接口或仅 LAN 地址，可选用户名/密码认证，显示 LAN IP 并提供二维码配置其他设备；用共享开关启停（连接时运行）
 - **Clash YAML 导入** — 在文本或文件选项卡粘贴或打开 Clash/Clash.Meta 配置，其 `proxies` 条目会自动转换（常见代理类型及其 TLS/传输选项）；Clash 专属规则、代理组和提供者不会导入——请改用 Veloce 自定义路由规则和订阅；需要精确保留选项时请用原生 sing-box JSON
-- **一个文件选项卡搞定一切** — WireGuard `.conf`、OpenVPN `.ovpn`、`.txt`、`.json`、Clash `.yaml`/`.yml`、Base64、分享链接、SIP008 和 VPN 配置文件都会按内容自动识别
+- **一个文件选项卡搞定一切** — WireGuard/AmneziaWG `.conf`、OpenVPN `.ovpn`、`.txt`、`.json`、Clash `.yaml`/`.yml`、Base64、分享链接、SIP008 和 VPN 配置文件都会按内容自动识别
 - **订阅和分享链接** — 通过 URL 或链接导入配置
 - **主页出口位置** — 连接时，所选服务器卡片显示出口旗帜和城市/国家，通过隧道从 ipwho.is 查询，失败时回退到 freeipapi.com；找到后会在整个连接期间保持不变——切换标签页或应用不会重新查询，断开连接或切换服务器时会清除
 - **真实延迟测试** — 默认与 Hiddify 相同的统一延迟：请求通过每个服务器在同一连接上运行两次，只报告第二次（设置中可切换 Cold 模式及 URL/TCP/ICMP 测试）（WireGuard、OpenConnect、OpenVPN、IKEv2、SSTP、MASQUE、Tailscale 和 Tor 配置在任何模式下都没有 Ping/测试；Psiphon 始终使用 URL 测试）；批量测试按所选数量同时并行测试服务器（Settings → Real Delay → “Servers tested at once”，1–32，默认 32；每个完成的测试会立即把位置让给队列中的下一台服务器），快速服务器不会被慢速服务器拖住，结果一到就显示；主页会在电源按钮下显示已连接配置的延迟，点按即可重新测试该配置

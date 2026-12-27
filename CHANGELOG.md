@@ -16,6 +16,129 @@ Versions follow [Semantic Versioning](https://semver.org).
 
 ---
 
+## [1.0.62] - 2026-12-27
+
+### Fixed
+- **Tor/Psiphon chaining completed**: the Tor form now lists
+  **Psiphon after Tor**, **Tor after Psiphon** and **Aether
+  after Tor** explicitly (beside Tor after Aether), and the
+  Psiphon form lists **Tor after Psiphon** and **Psiphon after
+  Tor** (beside both Aether directions). Before, those
+  combinations hid inside the server directions. Both directions
+  really run: Psiphon first is the Psiphon child process's
+  loopback SOCKS5 (Tor/server detours through it), Psiphon as
+  the exit is the core's Psiphon outbound detouring through
+  Tor/server, and Aether after Tor dials `--upstream` through
+  Tor.
+- **Chained partners are no longer hidden**: every partner
+  picker (manual/v2ray, VPN endpoint, Aether, Psiphon and Tor
+  forms) now lists Psiphon, Tor and Aether profiles even when
+  they carry their own saved chain — e.g. a Psiphon profile set
+  to Psiphon-after-server now appears in the Tor form and in a
+  v2ray/Aether config's Chain picker. In the new chain such a
+  partner runs alone as the single other hop (labelled "runs
+  alone in this chain" in the picker); its saved chain is
+  neither followed nor overwritten, and chains stay exactly
+  two hops. Alone remains the default and chains saved by
+  1.0.61 keep working unchanged.
+
+---
+
+## [1.0.61] - 2026-12-27
+
+### Added
+- **Universal two-hop chaining**: every config can now carry one
+  optional second hop, chosen in its own add/edit form with
+  **Alone as the default** — manual protocols and endpoints, the
+  VPN endpoint form and the Aether form get a Chain select box
+  (Alone / this config after the other / this config before the
+  other) with a partner picker over every other saved config that
+  runs alone (all protocols and endpoints plus Aether, Psiphon
+  and Tor profiles). Psiphon/Tor partner pickers also accept the
+  other special profiles where the wiring supports it. Aether as
+  the exit after a server/Tor dials through the first hop with
+  the Aether core's `--upstream`; Aether↔Aether and WireGuard /
+  classic-Gool Aether exits are refused in the form with the
+  reason, and an imported `detour` is never silently overwritten.
+  Chained configs delay-test individually through both hops
+  (Tor chains have no delay test, like Tor profiles); bulk
+  testing is unchanged. Details and limits:
+  [docs/Chaining.md](docs/Chaining.md).
+
+### Fixed
+- **Routing reset/update**: the core settings now always carry
+  the route-rule list, even when empty, so deleting every rule or
+  resetting routing really clears the old rules from the running
+  core (an absent key kept them live). Routing/Settings autosave
+  queues behind an in-flight save instead of dropping the edit,
+  flushes when leaving the screen, and Reset saves the default
+  explicitly right away. A routing change while connected still
+  reconnects by itself.
+
+---
+
+## [1.0.60] - 2026-12-27
+
+### Fixed
+- **Connection hardening for Xiaomi/MIUI/HyperOS and other devices**:
+  the foreground service now promotes itself before reading encrypted
+  profiles, native startup/teardown and background delay-test cores
+  share one ownership lock, reconnects keep the service alive, delayed
+  callbacks from a cancelled attempt can no longer stop a fresh
+  connection, and ON is only published once the local proxy and (in
+  VPN mode) the Android TUN are ready. The network monitor follows
+  physical (non-VPN) networks only, IPv4-only TUNs no longer get a
+  fallback IPv6 default route, and a missing allow-listed package can
+  no longer turn an only-selected-apps policy into all apps.
+- **Lighter Home and startup**: the halo animation no longer
+  recomposes the screen every frame (geometry, paths and brush are
+  reused), background warm-up is skipped on low-RAM / under-4-GiB
+  devices and with more than 200 nodes, core RPC clients are reused,
+  and the debug Go GC/efence startup properties are gone. The default
+  MTU for new profiles is now 1500; saved MTUs are unchanged.
+
+### Added
+- **Connection logs**: double-tap or long-press the Home logo/name to
+  view the native core log stream (at most 400 messages in RAM,
+  nothing copied or shared automatically), with level filtering,
+  Clear and Copy. The log level setting now really drives collection;
+  Off disables it.
+- **Manual form**: common ordered ALPN presets plus custom ALPN,
+  transport headers as editable key/value rows (string or
+  array-valued headers preserved), and an explicit `allowInsecure`
+  toggle (off by default) for TLS verification.
+
+### Changed
+- DNS labels now match what the Hiddify (x-ray, sing-box) core
+  actually does: FakeDNS applies in real VPN mode only, Direct DNS
+  makes the chosen resolver the direct resolver (server hostnames and
+  direct routes), and the old "Disable DNS cache" switch is labeled
+  **Shared DNS cache**, which is what `independent-dns-cache` means.
+  Details and limits: [docs/Android-Connection-Hardening.md](docs/Android-Connection-Hardening.md).
+
+---
+
+## [1.0.59] - 2026-12-26
+
+### Fixed
+- **AmneziaWG `.conf` files import as AmneziaWG**: a WireGuard
+  `.conf` carrying AmneziaWG keys (Jc/Jmin/Jmax, S1-S4, H1-H4 as
+  values or ranges, I1-I5, HeaderProtectionKey in base64 or hex,
+  ContentPaddingAddition, the 3.0 timers and the 3.1
+  RandomTrailers/DisableCookies switches, in `[Interface]` or the
+  3.x `[Device]` section) now becomes an `awg` endpoint with every
+  obfuscation value kept, instead of silently dropping them and
+  importing as plain WireGuard. Plain WireGuard files are
+  unchanged. The same parser serves File, Text and QR import, and
+  a `# Name = ...` comment names the server when the file has no
+  name. A PersistentKeepalive range uses its lower bound.
+
+### Changed
+- Settings → Core versions: the Aether Core subtitle now says
+  **Embedded VPN core · Cloudflare WARP** in all six languages.
+
+---
+
 ## [1.0.58] - 2026-12-25
 
 ### Added

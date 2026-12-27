@@ -36,6 +36,9 @@ data class AetherSettings(
     val nat64: String = "auto", // gool only: auto | off | NL,GB | /96 prefix
     val dns: String = "", // resolvers inside the tunnel, comma separated IPs
     val keepalive: Int = 5, // WireGuard persistent keepalive seconds
+    val chainMode: String = "alone", // alone | after | before (see Chain.kt)
+    val chainPartnerId: String = "",
+    val chainPartnerName: String = "",
 ) {
     fun json() =
         JSONObject()
@@ -51,6 +54,9 @@ data class AetherSettings(
             .put("nat64", nat64.trim().ifBlank { "auto" })
             .put("dns", dns.trim())
             .put("keepalive", keepalive)
+            .put("chainMode", chainMode)
+            .put("chainPartnerId", chainPartnerId)
+            .put("chainPartnerName", chainPartnerName)
 
     /**
      * Upstream flag mapping (aether/src/cli.rs at v2.5.0): --protocol
@@ -61,7 +67,7 @@ data class AetherSettings(
      * modes. Protocol, scan and IP are always passed so Aether never
      * drops into its interactive prompts. Same order as Veloce Desktop.
      */
-    fun args(port: Int, config: String): List<String> {
+    fun args(port: Int, config: String, upstreamPort: Int? = null): List<String> {
         val args =
             mutableListOf(
                 "--bind",
@@ -113,6 +119,15 @@ data class AetherSettings(
         }
         args += "--keepalive"
         args += keepalive.toString()
+        /*
+         * Aether as the exit after another hop: the core dials its
+         * gateway through the first hop's loopback SOCKS inbound
+         * (Aether 2.5.0 --upstream, socks5:// or http://).
+         */
+        if (upstreamPort != null) {
+            args += "--upstream"
+            args += "socks5://127.0.0.1:$upstreamPort"
+        }
         return args
     }
 
@@ -141,6 +156,9 @@ data class AetherSettings(
                             if (keepalive in 0..3600) keepalive.toInt() else 3601
                         else -> 5
                     },
+                chainMode = text("chainMode", "alone"),
+                chainPartnerId = text("chainPartnerId", ""),
+                chainPartnerName = text("chainPartnerName", ""),
             )
         }
     }
@@ -339,6 +357,9 @@ object Aether {
         if (dns.isNotEmpty() && dns.split(",").map { it.trim() }.any { !isIp(it) })
             return "Invalid Aether DNS"
         if (a.keepalive !in 0..3600) return "Invalid Aether keepalive"
+        if (a.chainMode !in Chain.MODES) return "Invalid chain direction"
+        if (a.chainMode != "alone" && a.chainPartnerId.isBlank())
+            return "Choose the other config for this chain"
         return ""
     }
 
@@ -498,6 +519,9 @@ class AetherSession(
 
     fun lastLog(): String = lines().takeLast(3).joinToString(" · ")
 
+    /** Signal immediately; the owning worker performs the blocking reap. */
+    fun requestStop() { runCatching { process.destroy() } }
+
     fun stop() {
         if (alive()) {
             process.destroy()
@@ -603,7 +627,7 @@ object AetherRuntime {
         return AetherSession(nodeId, process, port, probeDir)
     }
 
-    private fun freePort(): Int = ServerSocket(0).use { it.localPort }
+    fun freePort(): Int = ServerSocket(0).use { it.localPort }
 
     private fun socksReady(port: Int): Boolean =
         try {
@@ -637,14 +661,20 @@ object AetherRuntime {
         probeCopy: Boolean,
         cancel: AtomicBoolean,
         register: (AetherSession?) -> Unit,
+        upstreamPort: Int? = null,
+        bindPort: Int? = null,
     ): AetherSession {
         val problem = Aether.error(settings)
         check(problem.isEmpty()) { problem }
         val unavailable = Aether.unavailableReason(c)
         check(unavailable.isEmpty()) { unavailable }
         return startChild(c, node, probeCopy, cancel, register, "Aether") { dir ->
-            val port = freePort()
-            settings.args(port, File(dir, "aether.toml").absolutePath) to port
+            val port = bindPort ?: freePort()
+            settings.args(
+                port,
+                File(dir, "aether.toml").absolutePath,
+                upstreamPort,
+            ) to port
         }
     }
 
@@ -660,8 +690,16 @@ object AetherRuntime {
         probeCopy: Boolean,
         cancel: AtomicBoolean,
         register: (AetherSession?) -> Unit,
+        settingsOverride: PsiphonSettings? = null,
+        bindPort: Int? = null,
     ): AetherSession {
-        val settings = Psiphon.settingsOf(node)
+        /*
+         * An Aether profile chained with a Psiphon profile runs the
+         * same internal Psiphon+Aether child as a Psiphon chain
+         * profile, with synthesised Psiphon settings naming the
+         * direction; the saved Psiphon profile stays alone.
+         */
+        val settings = settingsOverride ?: Psiphon.settingsOf(node)
         val problem = Psiphon.error(settings)
         check(problem.isEmpty()) { problem }
         if (settings.needsAether)
@@ -675,7 +713,7 @@ object AetherRuntime {
                 c,
                 settings,
                 partner,
-                freePort(),
+                bindPort ?: freePort(),
                 freePort(),
                 File(dir, "aether.toml").absolutePath,
             )
@@ -736,12 +774,25 @@ object AetherRuntime {
 
     fun resetProbeCancel() = probeCancel.set(false)
 
-    fun startTunnel(c: Context, node: Node, partner: Node? = null): Int {
+    fun startTunnel(
+        c: Context,
+        node: Node,
+        partner: Node? = null,
+        upstreamPort: Int? = null,
+        bindPort: Int? = null,
+        psiphonSettings: PsiphonSettings? = null,
+    ): Int {
         stopTunnel()
         val session =
             if (Psiphon.isPsiphon(node))
-                startPsiphon(c, node, partner, false, connectCancel) { tunnel = it }
-            else start(c, node, Aether.settingsOf(node), false, connectCancel) { tunnel = it }
+                startPsiphon(
+                    c, node, partner, false, connectCancel,
+                    { tunnel = it }, psiphonSettings, bindPort,
+                )
+            else start(
+                c, node, Aether.settingsOf(node), false, connectCancel,
+                { tunnel = it }, upstreamPort, bindPort,
+            )
         tunnel = session
         Thread {
                 while (session.alive()) Thread.sleep(500)
@@ -767,9 +818,7 @@ object AetherRuntime {
      */
     fun cancelConnect() {
         connectCancel.set(true)
-        val session = tunnel
-        tunnel = null
-        session?.stop()
+        tunnel?.requestStop()
     }
 
     /**
@@ -789,7 +838,8 @@ object AetherRuntime {
                 settings.copy(peer = ""),
                 false,
                 opCancel,
-            ) { op = it }
+                { op = it },
+            )
         /**
          * The endpoint line is logged before SOCKS5 opens, but the log
          * drain threads can lag a moment behind the greeting.
@@ -887,11 +937,24 @@ object AetherRuntime {
      * Delay-test probe: ephemeral identity copy beside any live
      * session; the caller measures a URL request through its SOCKS5.
      */
-    fun startProbe(c: Context, node: Node, partner: Node? = null): AetherSession {
+    fun startProbe(
+        c: Context,
+        node: Node,
+        partner: Node? = null,
+        upstreamPort: Int? = null,
+        bindPort: Int? = null,
+        psiphonSettings: PsiphonSettings? = null,
+    ): AetherSession {
         val session =
             if (Psiphon.isPsiphon(node))
-                startPsiphon(c, node, partner, true, probeCancel) { probe = it }
-            else start(c, node, Aether.settingsOf(node), true, probeCancel) { probe = it }
+                startPsiphon(
+                    c, node, partner, true, probeCancel,
+                    { probe = it }, psiphonSettings, bindPort,
+                )
+            else start(
+                c, node, Aether.settingsOf(node), true, probeCancel,
+                { probe = it }, upstreamPort, bindPort,
+            )
         probe = session
         return session
     }
@@ -903,8 +966,6 @@ object AetherRuntime {
 
     fun cancelProbe() {
         probeCancel.set(true)
-        val session = probe
-        probe = null
-        session?.stop()
+        probe?.requestStop()
     }
 }

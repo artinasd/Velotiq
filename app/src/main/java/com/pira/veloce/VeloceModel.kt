@@ -195,6 +195,31 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
     private var failoverProbeJob: Job? = null
     @Volatile private var activeRefreshCall: okhttp3.Call? = null
 
+    /*
+     * Latest policy save waiting for the in-flight one. Autosave
+     * (Routing/Settings) fires while a previous save is still
+     * writing; change() used to drop that edit silently and the
+     * screen never retried, so routing edits and Reset could be
+     * lost. Queue coalesces to the newest policy only.
+     */
+    private var pendingPolicy: Pair<Policy, () -> Unit>? = null
+
+    private fun drainPendingPolicy() {
+        val pending = pendingPolicy ?: return
+        pendingPolicy = null
+        save(pending.first, pending.second)
+    }
+
+    /** True when editing [id] changes the live chain's hops. */
+    private fun affectsLive(id: String?): Boolean {
+        if (id == null) return false
+        val profile = state.value.profile
+        if (profile.selected == id) return true
+        val selected = profile.nodes.find { it.id == profile.selected }
+            ?: return false
+        return Chain.partnerIdOf(selected) == id
+    }
+
     /**
      * Seamless reconnect after a tunnel-affecting settings change
      * while connected: coalesce rapid edits (typing, toggles) into
@@ -533,6 +558,8 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
                 }
             } catch (_: Exception) {
                 state.update { it.copy(busy = false, message = error) }
+            } finally {
+                drainPendingPolicy()
             }
         }
     }
@@ -576,6 +603,12 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
          * language and other non-tunnel changes apply live, and a
          * tunnel-affecting change reconnects seamlessly by itself.
          */
+        if (state.value.busy) {
+            // Coalesce: only the newest autosave/reset is kept, and
+            // it runs right after the in-flight save finishes.
+            pendingPolicy = policy to after
+            return
+        }
         val oldPolicy = state.value.profile.policy
         val wasConnected = Tunnel.live.value.phase != Phase.OFF
         change(
@@ -583,16 +616,10 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
             { p ->
                 check(policy.mode != "only" || policy.packages.isNotEmpty())
                 Core.validatePolicy(policy.json().toString())
-                p.copy(policy = policy) to "Settings saved"
+                p.copy(policy = policy.copy(serverLock = p.policy.serverLock)) to "Settings saved"
             },
             {
                 Tunnel.autoRecoverRevoke = policy.autoRecoverRevoke
-                if (policy.serverLock) {
-                    failoverProbeJob?.cancel()
-                    Tunnel.cancelPendingAutoSwitchAndLock(app)
-                } else {
-                    Tunnel.autoSwitchGuard.setServerLock(false)
-                }
                 after()
                 if (wasConnected && !oldPolicy.tunnelConfigEquals(policy))
                     scheduleReconnect()
@@ -754,6 +781,7 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
         val data = JSONObject(Core.parseFeed(app, text, name))
         val nodes = data.getJSONArray("Nodes").objects().map { Node.read(it) }
         check(nodes.isNotEmpty())
+        if (data.optBoolean("AmneziaWG")) return nodes to "AmneziaWG server imported"
         if (data.optBoolean("WireGuard")) return nodes to "WireGuard server imported"
         if (data.optBoolean("Aether")) return nodes to "Aether profile imported"
         val vpnKind = data.optString("VpnKind")
@@ -869,6 +897,7 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
         previousNode: Node? = null,
         targetId: String? = null,
         targetName: String = "",
+        chain: ChainSettings = ChainSettings(),
     ) {
         val wasConnected = Tunnel.live.value.phase == Phase.ON
         change(
@@ -880,8 +909,29 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
                  * Editing keeps the node id, so the selection and the
                  * rest of its local subscription stay exactly as they were.
                  */
-                val saved =
+                val identified =
                     if (previousNode != null) parsed.copy(id = previousNode.id) else parsed
+                /*
+                 * Universal chain (default alone): stored Android-side
+                 * in _chain, never in the core outbound. A config that
+                 * already carries its own detour is never silently
+                 * re-detoured — the save is refused with the reason.
+                 */
+                if (chain.chained) {
+                    check(
+                        kind != "config" &&
+                            !Aether.isAether(identified) &&
+                            !Psiphon.isPsiphon(identified) &&
+                            !Tor.isTor(identified)
+                    ) { "This config cannot carry a chain here" }
+                    check(!Chain.hasImportedDetour(identified)) {
+                        "This config already has its own detour. Remove the chain or edit the detour in JSON first."
+                    }
+                    val partner = p.nodes.find { it.id == chain.partnerId }
+                    val problem = Chain.error(chain, identified.id, partner)
+                    check(problem.isEmpty()) { problem }
+                }
+                val saved = Chain.withChain(identified, chain)
                 val next =
                     if (previous != null) p.replacingNode(previous, previousNode, saved)
                     else p.withLocalNodes(listOf(saved), targetId, targetName)
@@ -917,11 +967,31 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
         targetId: String? = null,
         targetName: String = "",
     ) {
+        val wasConnected = Tunnel.live.value.phase == Phase.ON
+        val live = affectsLive(previousNode?.id)
         change(
             "Invalid Aether profile",
             { p ->
                 val problem = Aether.error(settings)
                 check(problem.isEmpty()) { problem }
+                val chain =
+                    ChainSettings(
+                        settings.chainMode,
+                        settings.chainPartnerId,
+                        settings.chainPartnerName,
+                    )
+                if (chain.chained) {
+                    val partner = p.nodes.find { it.id == chain.partnerId }
+                    val chainProblem =
+                        Chain.error(
+                            chain,
+                            previousNode?.id.orEmpty(),
+                            partner,
+                            selfIsAether = true,
+                            selfAetherProtocol = settings.protocol,
+                        )
+                    check(chainProblem.isEmpty()) { chainProblem }
+                }
                 val id = previousNode?.id ?: UUID.randomUUID().toString()
                 val saved = Aether.node(name, settings, id)
                 val next =
@@ -929,7 +999,13 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
                     else p.withLocalNodes(listOf(saved), targetId, targetName)
                 next to "Profile saved"
             },
-            { state.update { it.copy(imports = it.imports + 1) } },
+            {
+                state.update { it.copy(imports = it.imports + 1) }
+                // Editing the selected Aether profile or the Aether
+                // hop of the live chain reconnects with the new
+                // settings; an unrelated profile leaves it alone.
+                if (wasConnected && live) Tunnel.reconnect(app)
+            },
             allowConnected = true,
         )
     }
@@ -947,6 +1023,7 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
         previousNode: Node?,
         targetId: String?,
         targetName: String,
+        chain: ChainSettings = ChainSettings(),
     ) {
         val wasConnected = Tunnel.live.value.phase == Phase.ON
         change(
@@ -1003,9 +1080,16 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
                             )
                         }
                     } else parsed
+                if (chain.chained) {
+                    val partner = p.nodes.find { it.id == chain.partnerId }
+                    val problem = Chain.error(chain, saved.id, partner)
+                    check(problem.isEmpty()) { problem }
+                }
+                val chained = Chain.withChain(saved, chain)
                 val next =
-                    if (previous != null) p.replacingNode(previous, previousNode, saved)
-                    else p.withLocalNodes(listOf(saved), targetId, targetName)
+                    if (previous != null)
+                        p.replacingNode(previous, previousNode, chained)
+                    else p.withLocalNodes(listOf(chained), targetId, targetName)
                 next to "Profile saved"
             },
             {
@@ -1067,17 +1151,49 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
             { p ->
                 val problem = Psiphon.error(settings)
                 check(problem.isEmpty()) { problem }
-                if (settings.needsServer || settings.needsAether) {
+                if (settings.needsPartner) {
                     val partner = p.nodes.find { it.id == settings.partnerId }
                     check(partner != null) {
                         "The other hop for this Psiphon chain was not found. Edit the profile and choose it again."
                     }
+                    check(partner.id != previousNode?.id) {
+                        "Choose the other hop for this Psiphon chain"
+                    }
+                    /*
+                     * A partner with its own saved chain is allowed:
+                     * in this chain it runs alone as one hop and its
+                     * saved chain stays untouched.
+                     */
                     check(
-                        if (settings.needsAether) Aether.isAether(partner)
-                        else Psiphon.isServerPartner(partner)
+                        when {
+                            settings.needsAether -> Aether.isAether(partner)
+                            settings.needsTor -> Tor.isTor(partner)
+                            // Server-after / Psiphon-after also accept
+                            // a Tor profile as the other hop.
+                            else ->
+                                Psiphon.isServerPartner(partner) ||
+                                    Tor.isTor(partner)
+                        }
                     ) { "Choose the other hop for this Psiphon chain" }
+                    if (settings.mode == "aether-after" &&
+                        Aether.settingsOf(partner).protocol in
+                            setOf("wg", "gool-classic")
+                    )
+                        error(
+                            "Aether after another config needs a MASQUE-family protocol (MASQUE, Gool or MASQUE-in-MASQUE); WireGuard and classic Gool cannot dial through the first hop."
+                        )
+                    if (settings.mode in
+                            setOf(
+                                "server-after", "tor-after-psiphon",
+                                "psiphon-after-tor", "aether-after-tor",
+                            ) &&
+                        Chain.hasImportedDetour(partner)
+                    )
+                        error(
+                            "The other config already has its own detour, so it cannot be the exit hop. Choose another config or remove its detour in JSON first."
+                        )
                 }
-                if (settings.mode == "psiphon-after")
+                if (settings.exitsViaCoreOutbound)
                     Core.validatePsiphonOutbound(app, settings)
                 val saved =
                     Psiphon.node(
@@ -1116,15 +1232,54 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
             { p ->
                 val problem = Tor.error(settings)
                 check(problem.isEmpty()) { problem }
-                if (settings.needsServer || settings.needsAether) {
+                if (settings.needsPartner) {
                     val partner = p.nodes.find { it.id == settings.partnerId }
                     check(partner != null) {
                         "The other hop for this Tor chain was not found. Edit the profile and choose it again."
                     }
+                    check(partner.id != previousNode?.id) {
+                        "Choose the other hop for this Tor chain"
+                    }
+                    /*
+                     * A partner with its own saved chain is allowed:
+                     * in this chain it runs alone as one hop and its
+                     * saved chain stays untouched.
+                     */
                     check(
-                        if (settings.needsAether) Aether.isAether(partner)
-                        else Psiphon.isServerPartner(partner)
+                        when {
+                            settings.needsAether -> Aether.isAether(partner)
+                            settings.needsPsiphon -> Psiphon.isPsiphon(partner)
+                            // Server-after also accepts Psiphon and
+                            // Aether (exit, via --upstream); Tor-after
+                            // also accepts Psiphon as the first hop.
+                            settings.mode == "server-after" ->
+                                Psiphon.isServerPartner(partner) ||
+                                    Psiphon.isPsiphon(partner) ||
+                                    Aether.isAether(partner)
+                            else ->
+                                Psiphon.isServerPartner(partner) ||
+                                    Psiphon.isPsiphon(partner)
+                        }
                     ) { "Choose the other hop for this Tor chain" }
+                    if (settings.mode in
+                            setOf("server-after", "aether-after-tor") &&
+                        Aether.isAether(partner) &&
+                        Aether.settingsOf(partner).protocol in
+                            setOf("wg", "gool-classic")
+                    )
+                        error(
+                            "Aether after another config needs a MASQUE-family protocol (MASQUE, Gool or MASQUE-in-MASQUE); WireGuard and classic Gool cannot dial through the first hop."
+                        )
+                    if (settings.mode in
+                            setOf(
+                                "server-after", "tor-after-psiphon",
+                                "psiphon-after-tor", "aether-after-tor",
+                            ) &&
+                        Chain.hasImportedDetour(partner)
+                    )
+                        error(
+                            "The other config already has its own detour, so it cannot be the exit hop. Choose another config or remove its detour in JSON first."
+                        )
                 }
                 Core.validateTorOutbound(app, settings)
                 val saved =
@@ -1510,7 +1665,8 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
         all: Boolean,
         sourceId: String?,
     ) {
-        if (state.value.busy || targets.isEmpty()) return
+        val phase = Tunnel.live.value.phase
+        if (state.value.busy || targets.isEmpty() || phase == Phase.STARTING || phase == Phase.STOPPING) return
         val plan = buildPingPlan(targets, state.value.ping)
         if (plan.todo.isEmpty()) return
         val isBatch = all || sourceId != null

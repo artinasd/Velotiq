@@ -40,7 +40,9 @@ Veloce does not provide servers; bring your own from a provider you trust.
   running inside the Hiddify (x-ray, sing-box) core. An `.ovpn` file, a
   strongSwan `.sswan` profile, an Apple `.mobileconfig` or an AnyConnect
   XML profile imports directly from the **File** tab — formats are
-  detected by content, so the same tab also takes WireGuard `.conf`,
+  detected by content, so the same tab also takes WireGuard/AmneziaWG
+  `.conf` (an AmneziaWG file keeps its Jc/S1/H1/I1 and 3.1 obfuscation
+  values and imports as AmneziaWG; a plain file stays WireGuard),
   `.txt`, `.json`, Clash YAML, Base64 and share links.
 - **Local subscription** — a named group with no URL. Create one under
   **Servers → Sources → New subscription → Local** (or pick
@@ -54,16 +56,17 @@ Veloce does not provide servers; bring your own from a provider you trust.
   a while; tap the power button again to cancel. Edit it any time from
   the pencil on its server row. Not available on 32-bit x86.
 - **Psiphon & chaining** — **Servers → + → Psiphon** creates a free
-  Psiphon profile, alone or chained with any server protocol or an
-  Aether profile in either direction (server/Aether after Psiphon, or
-  Psiphon after server/Aether), with an exit country picked from a select box (Automatic by default).
+  Psiphon profile, alone or chained with any server protocol, a Tor
+  profile or an Aether profile in either direction (server/Tor/Aether
+  after Psiphon, or Psiphon after server/Tor/Aether), with an exit country picked from a select box (Automatic by default).
   The chain direction is chosen only in this saved Psiphon profile —
   connecting a server or Aether profile never asks and connects
   directly. Chain Psiphon in front when your server is filtered, or
   behind it when Psiphon is.
 - **Tor & chaining** — **Servers → + → Tor** creates a free Tor
   profile (bundled Tor binary; not on 32-bit x86), alone or chained
-  Tor → server, server → Tor, or Aether (WARP) → Tor, with an
+  Tor → server, server → Tor, Psiphon after Tor, Tor after Psiphon,
+  Aether after Tor, or Tor after Aether (WARP), with an
   optional exit country and bridge lines (bridges are optional;
   the form can fetch them automatically by bridge type
   obfs4/WebTunnel/Snowflake/meek-azure/vanilla with an IPv6

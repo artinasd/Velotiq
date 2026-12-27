@@ -185,6 +185,8 @@ class ServerLockTest {
         assertFalse(isConfirmedServerFailure(StopReason.START_FAILED, "server err", RecoveryTrigger.CONNECT, cancelled = true))
         assertFalse(isConfirmedServerFailure(StopReason.START_FAILED, "Proxy port 10808 is already in use", RecoveryTrigger.CONNECT))
         assertFalse(isConfirmedServerFailure(StopReason.START_FAILED, "LAN sharing port 2080 could not be opened", RecoveryTrigger.CONNECT))
+        assertFalse(isConfirmedServerFailure(StopReason.START_FAILED, "No selected apps are installed.", RecoveryTrigger.CONNECT))
+        assertFalse(isConfirmedServerFailure(StopReason.START_FAILED, "Core did not establish its local tunnel in time", RecoveryTrigger.CONNECT))
 
         assertTrue(isConfirmedServerFailure(StopReason.CORE_STOPPED, "EOF", RecoveryTrigger.CORE_STOPPED))
         assertTrue(isConfirmedServerFailure(StopReason.START_FAILED, "Connection refused", RecoveryTrigger.CONNECT))

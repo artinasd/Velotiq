@@ -34,6 +34,8 @@ val PsiphonModeLabels =
         "alone" to "Psiphon alone",
         "server-after" to "Server after Psiphon",
         "psiphon-after" to "Psiphon after server",
+        "tor-after-psiphon" to "Tor after Psiphon",
+        "psiphon-after-tor" to "Psiphon after Tor",
         "aether-after" to "Aether after Psiphon",
         "psiphon-aether" to "Psiphon after Aether",
     )
@@ -45,6 +47,10 @@ fun psiphonModeDesc(mode: String): String =
             "Psiphon carries you to your chosen server (any protocol: VLESS, VMess, Trojan, Shadowsocks, Hysteria2, TUIC, WireGuard, …); traffic exits through that server. Use it when your server is filtered but Psiphon still works."
         "psiphon-after" ->
             "Your chosen server carries Psiphon; traffic exits through Psiphon. Use it when Psiphon itself is filtered but your server still works."
+        "tor-after-psiphon" ->
+            "Psiphon carries Tor; traffic exits through Tor. Use it when Tor itself is filtered but Psiphon still works."
+        "psiphon-after-tor" ->
+            "Tor carries Psiphon; traffic exits through Psiphon. Use it when Psiphon itself is filtered but Tor still works."
         "aether-after" ->
             "Psiphon carries the Aether (WARP) tunnel; traffic exits through Cloudflare WARP."
         "psiphon-aether" ->
@@ -152,7 +158,7 @@ fun PsiphonForm(
         Text(
             tr(
                 LocalLang.current,
-                "Psiphon is a free censorship-circumvention network. Chain it with your own server or Aether when one of them is filtered.",
+                "Psiphon is a free censorship-circumvention network. Chain it with your own server, Tor or Aether when one of them is filtered.",
             ),
             color = Mist,
             fontSize = 13.sp,
@@ -167,20 +173,30 @@ fun PsiphonForm(
             fontSize = 13.sp,
             lineHeight = 19.sp,
         )
-        if (value.needsServer || value.needsAether) {
+        if (value.needsPartner) {
             val partners =
                 profile.nodes.filter {
-                    if (value.needsAether) Aether.isAether(it)
-                    else Psiphon.isServerPartner(it)
+                    when {
+                        value.needsAether -> Aether.isAether(it)
+                        value.needsTor -> Tor.isTor(it)
+                        // Server chains also accept a Tor profile.
+                        // A partner with its own chain is listed
+                        // too and runs alone as one hop here.
+                        else -> Psiphon.isServerPartner(it) || Tor.isTor(it)
+                    }
                 }
             if (partners.isEmpty())
                 Text(
                     tr(
                         LocalLang.current,
-                        if (value.needsAether)
-                            "Add an Aether profile first, then chain Psiphon with it."
-                        else
-                            "Add a server first (any protocol), then chain Psiphon with it.",
+                        when {
+                            value.needsAether ->
+                                "Add an Aether profile first, then chain Psiphon with it."
+                            value.needsTor ->
+                                "Add a Tor profile first, then chain Psiphon with it."
+                            else ->
+                                "Add a server first (any protocol) or a Tor profile, then chain Psiphon with it."
+                        },
                     ),
                     color = Coral,
                     fontSize = 13.sp,
@@ -188,9 +204,15 @@ fun PsiphonForm(
                 )
             else
                 PsiphonPick(
-                    if (value.needsAether) "Aether profile" else "Server",
+                    when {
+                        value.needsAether -> "Aether profile"
+                        value.needsTor -> "Tor profile"
+                        else -> "Other config"
+                    },
                     value.partnerId,
-                    partners.map { it.id to (it.name + " · " + it.displayKind) },
+                    partners.map {
+                        it.id to chainPartnerLabel(it, LocalLang.current)
+                    },
                     enabled,
                 ) { id ->
                     val partner = partners.find { it.id == id }
@@ -201,11 +223,19 @@ fun PsiphonForm(
                         )
                     )
                 }
+            val chosen = profile.nodes.find { it.id == value.partnerId }
+            if (chosen != null && Chain.isChained(chosen))
+                Text(
+                    tr(LocalLang.current, ChainPartnerAloneNote),
+                    color = Mist,
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                )
         }
         PsiphonCountryPick(value.region, enabled) {
             change(value.copy(region = it))
         }
-        if (value.mode != "psiphon-after")
+        if (!value.exitsViaCoreOutbound)
             PsiphonPick(
                 "Psiphon transport",
                 value.transport,
