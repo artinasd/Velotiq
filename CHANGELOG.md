@@ -14,6 +14,22 @@ Versions follow [Semantic Versioning](https://semver.org).
 
 ---
 
+## [1.0.68] - 2026-12-28
+
+### Fixed
+- **App selection takes less room**: the clipboard Export/Import
+  card is compact (smaller padding, icon, text and buttons, with
+  the full button labels visible), the app search field is
+  shorter and the app rows are denser, so the app list gets
+  noticeably more of the screen.
+- **Selected config background in the light theme**: the selected
+  server row (and the selected bottom-navigation tab and checked
+  app rows) now uses an opaque soft accent gradient instead of a
+  translucent wash. The see-through fill let the row's own shadow
+  and the page glow show through its middle, which looked like
+  glass; the selected state is now a clean, solid tint in both
+  themes.
+
 ## [1.0.67] - 2026-12-28
 
 ### Added

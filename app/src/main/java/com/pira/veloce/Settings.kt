@@ -37,11 +37,18 @@ import androidx.compose.ui.unit.sp
 
 /** A labelled text input row. */
 @Composable
-fun Input(value: String, onChange: (String) -> Unit, label: String) {
+fun Input(
+    value: String,
+    onChange: (String) -> Unit,
+    label: String,
+    compact: Boolean = false,
+) {
     OutlinedTextField(
         value,
         onChange,
-        modifier = Modifier.fillMaxWidth(),
+        modifier =
+            Modifier.fillMaxWidth()
+                .then(if (compact) Modifier.height(52.dp) else Modifier),
         singleLine = true,
         shape = RoundedCornerShape(18.dp),
         label = { Text(tr(LocalLang.current, label)) },
@@ -339,8 +346,8 @@ fun Apps(ui: ScreenState, vm: VeloceModel, close: () -> Unit) {
             }
         }
     Column(
-        Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = close) {
@@ -361,10 +368,10 @@ fun Apps(ui: ScreenState, vm: VeloceModel, close: () -> Unit) {
             }
         }
         Choices(listOf("All", "Exclude", "Only"), modes.indexOf(mode)) { mode = modes[it] }
-        CardBox {
+        CardBox(padding = 12.dp, spacing = 8.dp) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
-                    Modifier.size(38.dp)
+                    Modifier.size(30.dp)
                         .background(tint.copy(.12f), CircleShape)
                         .border(1.dp, tint.copy(.35f), CircleShape),
                     contentAlignment = Alignment.Center,
@@ -377,7 +384,7 @@ fun Apps(ui: ScreenState, vm: VeloceModel, close: () -> Unit) {
                         },
                         null,
                         tint = tint,
-                        modifier = Modifier.size(19.dp),
+                        modifier = Modifier.size(16.dp),
                     )
                 }
                 Text(
@@ -391,9 +398,9 @@ fun Apps(ui: ScreenState, vm: VeloceModel, close: () -> Unit) {
                         },
                     ),
                     color = Mist,
-                    fontSize = 13.sp,
-                    lineHeight = 19.sp,
-                    modifier = Modifier.weight(1f).padding(start = 12.dp),
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    modifier = Modifier.weight(1f).padding(start = 10.dp),
                 )
             }
             /*
@@ -416,14 +423,15 @@ fun Apps(ui: ScreenState, vm: VeloceModel, close: () -> Unit) {
                         )
                         vm.message("App list copied to clipboard.")
                     },
-                    modifier = Modifier.weight(1f).height(48.dp),
-                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.weight(1f).height(40.dp),
+                    shape = RoundedCornerShape(13.dp),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
                 ) {
-                    Icon(Icons.Outlined.ContentCopy, null, Modifier.size(17.dp))
+                    Icon(Icons.Outlined.ContentCopy, null, Modifier.size(15.dp))
                     Text(
                         tr(lang, "Export to clipboard"),
-                        modifier = Modifier.padding(start = 7.dp),
-                        fontSize = 13.sp,
+                        modifier = Modifier.padding(start = 5.dp),
+                        fontSize = 12.sp,
                         maxLines = 1,
                     )
                 }
@@ -447,21 +455,22 @@ fun Apps(ui: ScreenState, vm: VeloceModel, close: () -> Unit) {
                             vm.message("Imported " + imported.packages.size + " apps")
                         }
                     },
-                    modifier = Modifier.weight(1f).height(48.dp),
-                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.weight(1f).height(40.dp),
+                    shape = RoundedCornerShape(13.dp),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
                 ) {
-                    Icon(Icons.Outlined.ContentPaste, null, Modifier.size(17.dp))
+                    Icon(Icons.Outlined.ContentPaste, null, Modifier.size(15.dp))
                     Text(
                         tr(lang, "Import from clipboard"),
-                        modifier = Modifier.padding(start = 7.dp),
-                        fontSize = 13.sp,
+                        modifier = Modifier.padding(start = 5.dp),
+                        fontSize = 12.sp,
                         maxLines = 1,
                     )
                 }
             }
         }
         if (mode != "all") {
-            Input(query, { query = it }, "Find an app or package")
+            Input(query, { query = it }, "Find an app or package", compact = true)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     Modifier.clip(RoundedCornerShape(999.dp))
@@ -494,7 +503,7 @@ fun Apps(ui: ScreenState, vm: VeloceModel, close: () -> Unit) {
                             Modifier.fillMaxWidth()
                                 .clip(RoundedCornerShape(19.dp))
                                 .background(
-                                    if (checked) tint.copy(.10f) else Panel
+                                    if (checked) panelBlend(tint, .12f) else Panel
                                 )
                                 .border(
                                     1.dp,
@@ -504,18 +513,18 @@ fun Apps(ui: ScreenState, vm: VeloceModel, close: () -> Unit) {
                                 .clickable {
                                     picked = if (checked) picked - a.id else picked + a.id
                                 }
-                                .padding(horizontal = 13.dp, vertical = 11.dp),
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             if (a.icon != null) {
                                 Image(
                                     a.icon.asImageBitmap(),
                                     a.label,
-                                    Modifier.size(42.dp).clip(RoundedCornerShape(12.dp)),
+                                    Modifier.size(38.dp).clip(RoundedCornerShape(11.dp)),
                                 )
                             } else {
                                 Box(
-                                    Modifier.size(42.dp)
+                                    Modifier.size(38.dp)
                                         .background(
                                             if (checked) tint.copy(.18f) else Ink.copy(.85f),
                                             RoundedCornerShape(12.dp),

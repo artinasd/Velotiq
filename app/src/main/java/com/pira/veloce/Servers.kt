@@ -896,8 +896,18 @@ fun Servers(
                             .clip(RoundedCornerShape(21.dp))
                             .background(
                                 if (chosen)
+                                    /*
+                                     * Opaque soft accent gradient. The old
+                                     * translucent wash let this row's shadow
+                                     * and the page glow show through its
+                                     * middle, so in the light theme the
+                                     * selected config looked like glass.
+                                     */
                                     Brush.horizontalGradient(
-                                        listOf(tint.copy(.16f), Violet.copy(.10f))
+                                        listOf(
+                                            panelBlend(tint, .15f),
+                                            panelBlend(Violet, .11f),
+                                        )
                                     )
                                 else
                                     Brush.horizontalGradient(listOf(Panel, Panel))

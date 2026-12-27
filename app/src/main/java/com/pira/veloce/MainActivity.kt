@@ -88,6 +88,15 @@ val OnTint: Color get() = if (darkTheme) OnAccent else Color.White
 val tint: Color
     @Composable get() = MaterialTheme.colorScheme.primary
 
+/*
+ * Opaque blend of a colour over the card panel. Selected rows and
+ * tabs use this instead of a translucent accent wash: a see-through
+ * fill lets the row's own shadow show through the middle of the
+ * card, which reads as a glassy rectangle in the light theme.
+ */
+fun panelBlend(color: Color, fraction: Float): Color =
+    androidx.compose.ui.graphics.lerp(Panel, color, fraction)
+
 /** The single activity; hosts the whole Compose UI. */
 class MainActivity : ComponentActivity() {
     private val vm by viewModels<VeloceModel>()
@@ -682,7 +691,7 @@ private fun Navigation(tab: Int, change: (Int) -> Unit) {
                     .background(
                         if (selected)
                             Brush.horizontalGradient(
-                                listOf(tint.copy(alpha = .20f), Violet.copy(alpha = .16f))
+                                listOf(panelBlend(tint, .16f), panelBlend(Violet, .13f))
                             )
                         else Brush.horizontalGradient(
                             listOf(Color.Transparent, Color.Transparent)
@@ -746,7 +755,12 @@ fun Title(text: String, description: String, trailing: @Composable () -> Unit = 
 
 /** The rounded card container used across screens. */
 @Composable
-fun CardBox(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+fun CardBox(
+    modifier: Modifier = Modifier,
+    padding: androidx.compose.ui.unit.Dp = 18.dp,
+    spacing: androidx.compose.ui.unit.Dp = 12.dp,
+    content: @Composable ColumnScope.() -> Unit,
+) {
     Column(
         modifier
             .fillMaxWidth()
@@ -759,8 +773,8 @@ fun CardBox(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -
                 )
             )
             .border(1.dp, Line, RoundedCornerShape(26.dp))
-            .padding(18.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(padding),
+        verticalArrangement = Arrangement.spacedBy(spacing),
         content = content,
     )
 }
