@@ -108,6 +108,7 @@ object Tunnel {
     @Volatile var autoRecoverRevoke: Boolean = true
     @Volatile var wakeRecoveryRequested: Boolean = false
     @Volatile var pingSnapshot: Map<String, Delay> = emptyMap()
+    @Volatile var reachableSessionStartedAt: Long = 0L
     val autoSwitchedRef = MutableStateFlow<ServerRef?>(null)
     internal val revokeGuard = RevokeRecoveryGuard()
     internal val autoSwitchGuard = AutoSwitchGuard()
@@ -116,12 +117,17 @@ object Tunnel {
         wakeRecoveryRequested = true
     }
 
+    fun markSessionReachable(startedAt: Long) {
+        if (startedAt > 0L) reachableSessionStartedAt = startedAt
+    }
+
     @Synchronized
     fun launch(c: Context) {
         if (live.value.phase != Phase.OFF) return
         revokeGuard.reset()
         autoSwitchGuard.cancelAll()
         autoSwitchedRef.value = null
+        reachableSessionStartedAt = 0L
         ExitLocations.clearLookup()
         live.value = Session(Phase.STARTING)
         val i = Intent(c, TunnelService::class.java).setAction("com.pira.veloce.CONNECT")
@@ -215,6 +221,9 @@ class TunnelService : VpnService(), CorePlatform {
         @Volatile var stopped: String? = null
         @Volatile var routing: VpnRouting? = null
         @Volatile var routingFailure: VpnRoutingFailure? = null
+        val handoverCancellation = ParallelDelayRunner.Cancellation()
+        @Volatile var proxyPort: Int = 12334
+        @Volatile var canProbeNode: Boolean = false
     }
 
     private class VpnRoutingFailure(message: String) : IllegalStateException(message)
@@ -228,11 +237,13 @@ class TunnelService : VpnService(), CorePlatform {
     private val main = Handler(Looper.getMainLooper())
     private var startId = 0
     private var restartRequested = false
+    private var pendingStartTrigger = "connect"
     private var destroyed = false
     @Volatile private var starting = false
     @Volatile private var foreground = false
     @Volatile private var descriptor: ParcelFileDescriptor? = null
     @Volatile private var connectionAttempt: ConnectionAttempt? = null
+    @Volatile private var handoverTask: java.util.concurrent.ScheduledFuture<*>? = null
     @Volatile private var protectionWarning = false
     private var policy = Policy()
     private var activeSourceId = ""
@@ -248,6 +259,7 @@ class TunnelService : VpnService(), CorePlatform {
     @Volatile private var ending = false
     @Volatile private var cancelled = false
     @Volatile private var coreStopRetried = false
+    private var handoverRetried = false
     private var routingRetried = false
 
     override fun onCreate() {
@@ -310,8 +322,19 @@ class TunnelService : VpnService(), CorePlatform {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         this.startId = startId
         if (intent?.action == Tunnel.RECONNECT) {
-            if (ending) return if (restartRequested) START_STICKY else START_NOT_STICKY
+            val wasEnding = synchronized(this) {
+                if (ending) {
+                    restartRequested = true
+                    pendingStartTrigger = "connect"
+                    true
+                } else false
+            }
+            if (wasEnding) {
+                if (!foreground) notifyState("Starting tunnel…")
+                return START_STICKY
+            }
             restartRequested = true
+            pendingStartTrigger = "connect"
             val reason = StopReason.fromCode(intent.getStringExtra(Tunnel.EXTRA_REASON))
             cancelled = true
             Tunnel.autoSwitchGuard.cancelAll()
@@ -407,10 +430,19 @@ class TunnelService : VpnService(), CorePlatform {
             return START_NOT_STICKY
         }
         if (intent?.action == VpnService.SERVICE_INTERFACE) {
-            if (ending) return START_NOT_STICKY
-            if (starting || running || recovering || failingOver) return START_STICKY
-            notifyState("Starting Always-on VPN…")
-            beginConnection("always_on")
+            if (!foreground) notifyState("Starting Always-on VPN…")
+            val shouldStart = synchronized(this) {
+                when {
+                    ending -> {
+                        restartRequested = true
+                        pendingStartTrigger = "always_on"
+                        false
+                    }
+                    starting || running || recovering || failingOver -> false
+                    else -> true
+                }
+            }
+            if (shouldStart) beginConnection("always_on")
             return START_STICKY
         }
         if (intent == null) {
@@ -428,9 +460,20 @@ class TunnelService : VpnService(), CorePlatform {
             stopSelfResult(startId)
             return START_NOT_STICKY
         }
-        if (ending || starting || running || recovering || failingOver) return START_STICKY
-        notifyState("Starting tunnel…")
-        beginConnection("connect")
+        if (!foreground) notifyState("Starting tunnel…")
+        val shouldStart = synchronized(this) {
+            when {
+                ending -> {
+                    restartRequested = true
+                    pendingStartTrigger = "connect"
+                    Tunnel.live.value = Session(Phase.STARTING)
+                    false
+                }
+                starting || running || recovering || failingOver -> false
+                else -> true
+            }
+        }
+        if (shouldStart) beginConnection("connect")
         return START_STICKY
     }
 
@@ -440,7 +483,11 @@ class TunnelService : VpnService(), CorePlatform {
         connectStartedAt = SystemClock.elapsedRealtime()
         connectedAt = 0L
         coreStopRetried = false
+        handoverRetried = false
         routingRetried = false
+        Tunnel.reachableSessionStartedAt = 0L
+        handoverTask?.cancel(false)
+        handoverTask = null
         ExitLocations.clearLookup()
         AetherRuntime.resetConnectCancel()
         Tunnel.live.value = Session(Phase.STARTING)
@@ -467,7 +514,7 @@ class TunnelService : VpnService(), CorePlatform {
             "phantom_revoke_recovery" -> RecoveryTrigger.PHANTOM_REVOKE
             "sticky_restart" -> RecoveryTrigger.STICKY_RESTART
             "always_on" -> RecoveryTrigger.ALWAYS_ON
-            "core_stop_retry", "vpn_routing_retry" -> RecoveryTrigger.CORE_STOPPED
+            "core_stop_retry", "vpn_routing_retry", "handover_stall_retry" -> RecoveryTrigger.CORE_STOPPED
             else -> RecoveryTrigger.CONNECT
         }
 
@@ -531,7 +578,6 @@ class TunnelService : VpnService(), CorePlatform {
             if (!proxyMode) check(prepare(this) == null) { "android: missing vpn permission" }
         }
         if (proxyMode) checkProxyPortFree(policy.proxyPort)
-        if (policy.shareLan) checkNotNull(lanAddress(this))
         NetMonitor.start(this)
         Core.onCoreStopped = { message -> handleCoreStopped(attempt, message) }
         val effective = selected
@@ -694,16 +740,19 @@ class TunnelService : VpnService(), CorePlatform {
         if (!proxyMode && activeVpnNetwork(attempt) == null) {
             throw VpnRoutingFailure("Android did not install the VPN routes.")
         }
-        Core.selectConnected(effective, Tunnel.autoSwitchGuard.isLocked())
+        Core.selectConnected(effective, Tunnel.autoSwitchGuard.isLocked()) {
+            isCurrentAttempt(attempt) && attempt.stopped == null
+        }
         if (!isCurrentAttempt(attempt)) return false
         attempt.stopped?.let { error(it) }
         Core.inspectDns(this, policy)
-        if (policy.shareLan) {
+        val lanIp = if (policy.shareLan) lanAddress(this) else null
+        if (shouldStartLanShare(policy.shareLan, policy.lanBind, lanIp)) {
             try {
                 LanShare.start(
                     policy,
                     if (proxyMode) policy.proxyPort else 12334,
-                    lanAddress(this),
+                    lanIp,
                 )
             } catch (_: Exception) {
                 throw IllegalStateException(
@@ -711,6 +760,9 @@ class TunnelService : VpnService(), CorePlatform {
                         " could not be opened. Choose another port in Routing."
                 )
             }
+        } else if (policy.shareLan) {
+            TunnelLogs.event("info", "LAN sharing skipped: no Wi-Fi or Ethernet network.")
+            ConnectionLog.recordEvent(this, "LAN_SHARE_SKIPPED", "bind=${policy.lanBind}")
         }
         return publishConnected(attempt, selected, trigger, isRecovery, overrideNote, proxyMode, port)
     }
@@ -752,6 +804,8 @@ class TunnelService : VpnService(), CorePlatform {
         }
         recovering = false
         running = true
+        attempt.proxyPort = port
+        attempt.canProbeNode = !VpnProfiles.hasNoDelayTest(selected) && !selected.plain
         val uid = Process.myUid()
         val connected =
             Session(
@@ -783,6 +837,7 @@ class TunnelService : VpnService(), CorePlatform {
             "phantom_revoke_recovery" -> "PHANTOM_REVOKE_RECOVERED"
             "vpn_routing_retry" -> "VPN_ROUTES_RESTORED"
             "core_stop_retry" -> "CORE_RETRY_CONNECTED"
+            "handover_stall_retry" -> "HANDOVER_RECOVERED"
             else -> null
         }
         if (recoveryEvent != null) {
@@ -806,8 +861,98 @@ class TunnelService : VpnService(), CorePlatform {
                 else -> "VPN tunnel active"
             }
         )
+        NetMonitor.onInterfaceChanged = { prevIface, nextIface ->
+            onPhysicalInterfaceChanged(attempt, connected.started, prevIface, nextIface)
+        }
         if (vpnNetwork != null) watchVpnRouting(attempt, vpnNetwork)
         return true
+    }
+
+    @Synchronized
+    private fun onPhysicalInterfaceChanged(
+        attempt: ConnectionAttempt,
+        sessionStartedAt: Long,
+        prevIface: String?,
+        nextIface: String?,
+    ) {
+        if (!isCurrentAttempt(attempt) || !running) return
+        val uptimeMs = (SystemClock.elapsedRealtime() - connectedAt).coerceAtLeast(0L)
+        if (uptimeMs >= STABLE_UPTIME_RESET_MS) handoverRetried = false
+        if (!shouldTriggerHandoverProbe(
+                running = running,
+                sessionReachable = Tunnel.reachableSessionStartedAt == sessionStartedAt,
+                canProbeNode = attempt.canProbeNode,
+                handoverRetried = handoverRetried,
+                prevIface = prevIface,
+                nextIface = nextIface,
+            )
+        ) return
+        handoverTask?.cancel(false)
+        val iface = nextIface!!
+        handoverTask =
+            worker.schedule(
+                { launchHandoverProbe(attempt, iface) },
+                HANDOVER_SETTLE_MS,
+                TimeUnit.MILLISECONDS,
+            )
+    }
+
+    private fun launchHandoverProbe(attempt: ConnectionAttempt, iface: String) {
+        if (!isCurrentAttempt(attempt) || !running || NetMonitor.currentNetwork() == null) return
+        val probeUrl = policy.probeUrl
+        Thread(
+            {
+                val firstOk =
+                    runCatching {
+                        DelayProbe.measure(
+                            url = probeUrl,
+                            socks = false,
+                            proxyPort = attempt.proxyPort,
+                            timeoutMs = HANDOVER_PROBE_TIMEOUT_MS,
+                            warm = false,
+                            cancellation = attempt.handoverCancellation,
+                        )
+                    }.isSuccess
+                if (firstOk || !isCurrentAttempt(attempt) || attempt.handoverCancellation.isCancelled()) return@Thread
+                var waited = 0L
+                while (waited < HANDOVER_CONFIRM_DELAY_MS) {
+                    if (!isCurrentAttempt(attempt) || attempt.handoverCancellation.isCancelled()) return@Thread
+                    runCatching { Thread.sleep(100L) }
+                    waited += 100L
+                }
+                if (!isCurrentAttempt(attempt) || NetMonitor.currentNetwork() == null) return@Thread
+                val secondOk =
+                    runCatching {
+                        DelayProbe.measure(
+                            url = probeUrl,
+                            socks = false,
+                            proxyPort = attempt.proxyPort,
+                            timeoutMs = HANDOVER_PROBE_TIMEOUT_MS,
+                            warm = false,
+                            cancellation = attempt.handoverCancellation,
+                        )
+                    }.isSuccess
+                if (secondOk || !isCurrentAttempt(attempt) || NetMonitor.currentNetwork() == null) return@Thread
+                handleHandoverStall(attempt, iface)
+            },
+            "veloce-handover-probe",
+        ).apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    @Synchronized
+    private fun handleHandoverStall(attempt: ConnectionAttempt, iface: String) {
+        if (!isCurrentAttempt(attempt) || !running || handoverRetried || failingOver) return
+        handoverRetried = true
+        ConnectionLog.recordEvent(
+            this,
+            "HANDOVER_STALL_DETECTED",
+            "iface=$iface server=\"$activeServerName\"",
+            includeSnapshot = true,
+        )
+        retrySameServer("handover_stall_retry")
     }
 
     private fun watchVpnRouting(attempt: ConnectionAttempt, network: Network, confirmLoss: Boolean = false) {
@@ -910,6 +1055,26 @@ class TunnelService : VpnService(), CorePlatform {
             activeServerId = selected.id
             activeServerName = selected.name
             activeServerKind = selected.kind
+            if ((isRecovery || trigger == "sticky_restart" || trigger == "always_on") && !proxyMode) {
+                NetMonitor.start(this)
+                if (NetMonitor.currentNetwork() == null) {
+                    var waited = 0L
+                    while (waited < RECOVERY_NETWORK_WAIT_MS && !ending && !cancelled &&
+                        NetMonitor.currentNetwork() == null
+                    ) {
+                        runCatching { Thread.sleep(200L) }
+                        waited += 200L
+                    }
+                    if (waited > 0L) {
+                        ConnectionLog.recordEvent(
+                            this,
+                            "RECOVERY_WAITED_FOR_NETWORK",
+                            "trigger=$trigger waitedMs=$waited hasNet=${NetMonitor.currentNetwork() != null}",
+                        )
+                    }
+                    if (ending || cancelled) return
+                }
+            }
             connectNodeOnWorker(loaded, source, selected, trigger, isRecovery)
         } catch (_: AetherCancelled) {
             recovering = false
@@ -919,31 +1084,28 @@ class TunnelService : VpnService(), CorePlatform {
             if (cancelled) {
                 if (!ending) finishSession(reason = StopReason.USER_HOME_CANCEL)
             } else {
-                val userProblem =
-                    e.message?.takeIf {
-                        it.startsWith("Proxy port") ||
-                            it.startsWith("LAN sharing port") ||
-                            it.startsWith("Aether") ||
-                            it.startsWith("Invalid Aether") ||
-                            it.startsWith("Bundled Aether") ||
-                            it.startsWith("Disconnect Aether") ||
-                            it.startsWith("The other config") ||
-                            it == "No selected apps are installed." ||
-                            it == "Could not select the locked server."
-                    }
-                        ?: "Could not start. Check the server, VPN permission, selected apps and DNS."
                 val loadedProfile = profile
-                val otherVpn = policy.serviceMode != "proxy" && ConnectionLog.hasActiveVpnTransport(this)
-                val consentMissing = policy.serviceMode != "proxy" && !otherVpn &&
+                val proxyMode = policy.serviceMode == "proxy"
+                val otherVpn = !proxyMode && ConnectionLog.hasActiveVpnTransport(this)
+                val consentMissing = !proxyMode && !otherVpn &&
                     runCatching { prepare(this) != null }.getOrDefault(false)
+                val hasPhysicalNet = NetMonitor.hasPhysicalNetwork(this)
+                val userProblem =
+                    classifyConnectFailure(
+                        rawMessage = e.message,
+                        otherVpnActive = otherVpn,
+                        consentMissing = consentMissing,
+                        hasPhysicalNetwork = hasPhysicalNet,
+                        proxyMode = proxyMode,
+                    )
                 val confirmed =
                     isConfirmedServerFailure(
                         reason = StopReason.START_FAILED,
-                        errorMessage = e.message ?: userProblem,
+                        errorMessage = if (!hasPhysicalNet && !proxyMode) userProblem else (e.message ?: userProblem),
                         trigger = recoveryTrigger,
                         otherVpnActive = otherVpn,
                         consentMissing = consentMissing,
-                        proxyModeAlwaysOn = trigger == "always_on" && policy.serviceMode == "proxy",
+                        proxyModeAlwaysOn = trigger == "always_on" && proxyMode,
                         cancelled = cancelled,
                     )
                 if (loadedProfile != null && !loadedProfile.policy.serverLock && confirmed && !ending) {
@@ -959,7 +1121,8 @@ class TunnelService : VpnService(), CorePlatform {
                 }
                 val finalProblem =
                     if (loadedProfile?.policy?.serverLock == true &&
-                        (isRecovery || trigger == "sticky_restart" || trigger == "always_on" || trigger == "core_stop_retry")
+                        (isRecovery || trigger == "sticky_restart" || trigger == "always_on" ||
+                            trigger == "core_stop_retry" || trigger == "handover_stall_retry")
                     ) {
                         lockedFailureMessage(
                             targetName.ifBlank { activeServerName },
@@ -981,11 +1144,22 @@ class TunnelService : VpnService(), CorePlatform {
         if (!isCurrentAttempt(attempt)) return
         attempt.stopped = "Core stopped: $message"
         if (!running) return
-        if (Tunnel.autoSwitchGuard.isLocked() || coreStopRetried || failingOver) {
-            finishSession(problem = attempt.stopped, reason = StopReason.CORE_STOPPED, detail = message)
-        } else {
+        val uptimeMs =
+            if (connectedAt > 0L) (SystemClock.elapsedRealtime() - connectedAt).coerceAtLeast(0L)
+            else 0L
+        if (uptimeMs >= STABLE_UPTIME_RESET_MS) coreStopRetried = false
+        if (shouldRetryCoreStop(
+                running = running,
+                coreStopRetried = coreStopRetried,
+                failingOver = failingOver,
+                uptimeMs = uptimeMs,
+                stableUptimeResetMs = STABLE_UPTIME_RESET_MS,
+            )
+        ) {
             coreStopRetried = true
             retrySameServer("core_stop_retry")
+        } else {
+            finishSession(problem = attempt.stopped, reason = StopReason.CORE_STOPPED, detail = message)
         }
     }
 
@@ -1021,12 +1195,20 @@ class TunnelService : VpnService(), CorePlatform {
         val retryRef = ServerRef(activeSourceId, activeServerId)
         val retryName = activeServerName
         val routingRetry = trigger == "vpn_routing_retry"
+        val handoverRetry = trigger == "handover_stall_retry"
+        handoverTask?.cancel(false)
+        handoverTask = null
+        connectionAttempt?.handoverCancellation?.cancel()
         connectionAttempt = null
         recovering = true
         running = false
         ConnectionLog.recordEvent(
             this,
-            if (routingRetry) "VPN_ROUTING_RETRYING_SAME" else "CORE_STOPPED_RETRYING_SAME",
+            when {
+                routingRetry -> "VPN_ROUTING_RETRYING_SAME"
+                handoverRetry -> "HANDOVER_STALL_RETRYING_SAME"
+                else -> "CORE_STOPPED_RETRYING_SAME"
+            },
             "server=\"$retryName\"",
             includeSnapshot = true,
         )
@@ -1108,6 +1290,9 @@ class TunnelService : VpnService(), CorePlatform {
             }
             failingOver = true
             running = false
+            handoverTask?.cancel(false)
+            handoverTask = null
+            connectionAttempt?.handoverCancellation?.cancel()
             connectionAttempt = null
             token
         }
@@ -1291,6 +1476,9 @@ class TunnelService : VpnService(), CorePlatform {
     ) {
         if (ending) return
         ending = true
+        handoverTask?.cancel(false)
+        handoverTask = null
+        connectionAttempt?.handoverCancellation?.cancel()
         connectionAttempt = null
         recovering = false
         failingOver = false
@@ -1315,6 +1503,7 @@ class TunnelService : VpnService(), CorePlatform {
         worker.execute {
             stopTunnelOnWorker()
             running = false
+            NetMonitor.onInterfaceChanged = null
             NetMonitor.stop(this)
             TunnelLogs.event(if (reason.isError && !cancelled) "error" else "info",
                 if (cancelled) "Connection cancelled" else uiProblem ?: uiNote ?: "Disconnected")
@@ -1326,24 +1515,36 @@ class TunnelService : VpnService(), CorePlatform {
                 if (refined != null) finalProblem = refined
             }
             main.post {
-                if (!destroyed && restartRequested) {
-                    restartRequested = false
-                    ending = false
-                    beginConnection("connect")
-                } else {
-                    if (!destroyed) {
-                        @Suppress("DEPRECATION")
-                        stopForeground(true)
-                        foreground = false
+                var restartTrigger: String? = null
+                var stopId = 0
+                synchronized(this) {
+                    if (!destroyed && restartRequested) {
+                        restartRequested = false
+                        restartTrigger = pendingStartTrigger
+                        pendingStartTrigger = "connect"
+                        ending = false
+                    } else {
+                        ending = false
+                        stopId = startId
+                        if (!destroyed && foreground) {
+                            @Suppress("DEPRECATION")
+                            stopForeground(true)
+                            foreground = false
+                        }
+                        if (!destroyed || Tunnel.live.value.phase == Phase.STOPPING) {
+                            Tunnel.live.value = Session(
+                                problem = if (cancelled && reason != StopReason.SERVICE_DESTROYED) null else finalProblem,
+                                disconnectNote = uiNote,
+                            )
+                            QuickToggle.refresh(this)
+                        }
                     }
-                    if (!destroyed || Tunnel.live.value.phase == Phase.STOPPING) {
-                        Tunnel.live.value = Session(
-                            problem = if (cancelled && reason != StopReason.SERVICE_DESTROYED) null else finalProblem,
-                            disconnectNote = uiNote,
-                        )
-                        QuickToggle.refresh(this)
-                    }
-                    if (!destroyed) stopSelfResult(startId)
+                }
+                if (restartTrigger != null) {
+                    if (!foreground) notifyState("Starting tunnel…")
+                    beginConnection(restartTrigger!!)
+                } else if (!destroyed) {
+                    stopSelfResult(stopId)
                 }
             }
         }
@@ -1400,6 +1601,9 @@ class TunnelService : VpnService(), CorePlatform {
             return
         }
         val wasRunning = running
+        handoverTask?.cancel(false)
+        handoverTask = null
+        connectionAttempt?.handoverCancellation?.cancel()
         connectionAttempt = null
         recovering = true
         failingOver = false
@@ -1505,6 +1709,10 @@ class TunnelService : VpnService(), CorePlatform {
         private const val VPN_ROUTING_TIMEOUT_MS = 5_000L
         private const val VPN_ROUTING_CHECK_MS = 5_000L
         private const val VPN_ROUTING_RECHECK_MS = 1_000L
+        private const val RECOVERY_NETWORK_WAIT_MS = 6_000L
+        private const val HANDOVER_SETTLE_MS = 2_500L
+        private const val HANDOVER_CONFIRM_DELAY_MS = 2_000L
+        private const val HANDOVER_PROBE_TIMEOUT_MS = 5_000
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -1560,6 +1768,10 @@ class TunnelService : VpnService(), CorePlatform {
         GpsSpoofing.detachService(this)
         destroyed = true
         restartRequested = false
+        handoverTask?.cancel(false)
+        handoverTask = null
+        connectionAttempt?.handoverCancellation?.cancel()
+        NetMonitor.onInterfaceChanged = null
         if (!ending && (starting || running || recovering || failingOver)) {
             cancelled = true
             AetherRuntime.cancelConnect()

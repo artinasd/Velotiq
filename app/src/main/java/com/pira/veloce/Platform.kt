@@ -54,6 +54,7 @@ import com.hiddify.core.NetworkInterface as CoreNetworkInterface
 object NetMonitor {
     @Volatile var defaultNetwork: Network? = null
         private set
+    @Volatile var onInterfaceChanged: ((prevIface: String?, nextIface: String?) -> Unit)? = null
     private var listener: InterfaceUpdateListenerRef? = null
     private var callback: ConnectivityManager.NetworkCallback? = null
     private var manager: ConnectivityManager? = null
@@ -141,6 +142,12 @@ object NetMonitor {
     }
 
     @Synchronized
+    fun hasPhysicalNetwork(c: Context): Boolean {
+        val cm = manager ?: c.getSystemService(ConnectivityManager::class.java) ?: return false
+        return physical(cm, defaultNetwork) || choose(cm) != null
+    }
+
+    @Synchronized
     fun setListener(c: Context, value: InterfaceUpdateListenerRef?) {
         val previous = listener
         listener = value
@@ -185,8 +192,10 @@ object NetMonitor {
         val iface = snapshot.name.ifEmpty { "none" }
         val context = appContext
         if (context != null && Tunnel.live.value.phase != Phase.OFF && lastLoggedInterface != iface) {
+            val prev = lastLoggedInterface
             lastLoggedInterface = iface
             ConnectionLog.recordEvent(context, "NET_CHANGED", "iface=$iface", includeSnapshot = iface != "none")
+            runCatching { onInterfaceChanged?.invoke(prev, iface.takeIf { it != "none" }) }
         }
         if (snapshot == lastInterface) return
         runCatching {

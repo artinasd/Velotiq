@@ -82,4 +82,137 @@ class ConnectionHardeningTest {
         assertTrue(TunnelLogs.snapshot().isEmpty())
         TunnelLogs.begin("warn")
     }
+
+    @Test fun coreStopRetryAllowsOneRetryPerStableEpisodeRegardlessOfLock() {
+        assertTrue(shouldRetryCoreStop(running = true, coreStopRetried = false, failingOver = false, uptimeMs = 5_000L))
+        assertFalse(shouldRetryCoreStop(running = true, coreStopRetried = true, failingOver = false, uptimeMs = 5_000L))
+        assertTrue(shouldRetryCoreStop(running = true, coreStopRetried = true, failingOver = false, uptimeMs = 30_000L))
+        assertFalse(shouldRetryCoreStop(running = false, coreStopRetried = false, failingOver = false, uptimeMs = 60_000L))
+        assertFalse(shouldRetryCoreStop(running = true, coreStopRetried = false, failingOver = true, uptimeMs = 60_000L))
+    }
+
+    @Test fun retrySelectOutboundRetriesTransientFailuresAndRespectsCancellation() {
+        var sleeps = 0
+        var calls = 0
+        assertTrue(
+            retrySelectOutbound(
+                maxAttempts = 5,
+                delayMs = 150L,
+                shouldContinue = { true },
+                sleep = { sleeps++ },
+                trySelect = { calls++; true },
+            )
+        )
+        assertEquals(1, calls)
+        assertEquals(0, sleeps)
+
+        sleeps = 0
+        calls = 0
+        assertTrue(
+            retrySelectOutbound(
+                maxAttempts = 5,
+                delayMs = 150L,
+                shouldContinue = { true },
+                sleep = { sleeps++ },
+                trySelect = { ++calls == 3 },
+            )
+        )
+        assertEquals(3, calls)
+        assertEquals(2, sleeps)
+
+        var keepGoing = true
+        sleeps = 0
+        calls = 0
+        assertFalse(
+            retrySelectOutbound(
+                maxAttempts = 5,
+                delayMs = 150L,
+                shouldContinue = { keepGoing },
+                sleep = { sleeps++; keepGoing = false },
+                trySelect = { calls++; false },
+            )
+        )
+        assertEquals(1, calls)
+        assertEquals(1, sleeps)
+
+        sleeps = 0
+        calls = 0
+        assertFalse(
+            retrySelectOutbound(
+                maxAttempts = 3,
+                delayMs = 150L,
+                shouldContinue = { true },
+                sleep = { sleeps++ },
+                trySelect = { calls++; false },
+            )
+        )
+        assertEquals(3, calls)
+        assertEquals(2, sleeps)
+    }
+
+    @Test fun shouldStartLanShareSkipsOnlyLanBoundWithoutWifiAddress() {
+        assertFalse(shouldStartLanShare(shareLan = false, lanBind = "all", lanAddress = "192.168.1.2"))
+        assertTrue(shouldStartLanShare(shareLan = true, lanBind = "lan", lanAddress = "192.168.1.2"))
+        assertFalse(shouldStartLanShare(shareLan = true, lanBind = "lan", lanAddress = null))
+        assertFalse(shouldStartLanShare(shareLan = true, lanBind = "lan", lanAddress = "  "))
+        assertTrue(shouldStartLanShare(shareLan = true, lanBind = "all", lanAddress = null))
+    }
+
+    @Test fun handoverProbeTriggersOnlyAfterReachableRealInterfaceSwitch() {
+        assertTrue(shouldTriggerHandoverProbe(true, true, true, false, "wlan0", "rmnet0"))
+        assertTrue(shouldTriggerHandoverProbe(true, true, true, false, "none", "wlan0"))
+        assertFalse(shouldTriggerHandoverProbe(false, true, true, false, "wlan0", "rmnet0"))
+        assertFalse(shouldTriggerHandoverProbe(true, false, true, false, "wlan0", "rmnet0"))
+        assertFalse(shouldTriggerHandoverProbe(true, true, false, false, "wlan0", "rmnet0"))
+        assertFalse(shouldTriggerHandoverProbe(true, true, true, true, "wlan0", "rmnet0"))
+        assertFalse(shouldTriggerHandoverProbe(true, true, true, false, null, "wlan0"))
+        assertFalse(shouldTriggerHandoverProbe(true, true, true, false, "wlan0", "wlan0"))
+        assertFalse(shouldTriggerHandoverProbe(true, true, true, false, "wlan0", "none"))
+        assertFalse(shouldTriggerHandoverProbe(true, true, true, false, "wlan0", null))
+    }
+
+    @Test fun consentBlockedByOtherVpnHeuristicOnlyMatchesFastCancellationWithActiveVpn() {
+        assertTrue(shouldTreatConsentAsBlockedByOtherVpn(resultOk = false, elapsedMs = 120L, otherVpnActive = true))
+        assertFalse(shouldTreatConsentAsBlockedByOtherVpn(resultOk = false, elapsedMs = 800L, otherVpnActive = true))
+        assertFalse(shouldTreatConsentAsBlockedByOtherVpn(resultOk = false, elapsedMs = 120L, otherVpnActive = false))
+        assertFalse(shouldTreatConsentAsBlockedByOtherVpn(resultOk = true, elapsedMs = 120L, otherVpnActive = true))
+    }
+
+    @Test fun classifyConnectFailureAndServerFailureGuardAgree() {
+        val offline = classifyConnectFailure(null, otherVpnActive = false, consentMissing = false, hasPhysicalNetwork = false, proxyMode = false)
+        assertEquals("No internet connection. Connect to Wi-Fi or mobile data and try again.", offline)
+        assertFalse(isConfirmedServerFailure(StopReason.START_FAILED, offline, RecoveryTrigger.CONNECT))
+
+        val otherVpn = classifyConnectFailure("android: missing vpn permission", otherVpnActive = true, consentMissing = true, hasPhysicalNetwork = true, proxyMode = false)
+        assertEquals("Another VPN is active. Disconnect it or check Android VPN settings.", otherVpn)
+        assertFalse(isConfirmedServerFailure(StopReason.START_FAILED, otherVpn, RecoveryTrigger.CONNECT))
+
+        val consent = classifyConnectFailure("android: vpn not prepared or revoked", otherVpnActive = false, consentMissing = false, hasPhysicalNetwork = true, proxyMode = false)
+        assertEquals("VPN permission is required. Tap Connect again to allow Arq.", consent)
+        assertFalse(isConfirmedServerFailure(StopReason.START_FAILED, consent, RecoveryTrigger.CONNECT))
+
+        val tunnelTimeout = classifyConnectFailure("Core did not establish its local tunnel in time", otherVpnActive = false, consentMissing = false, hasPhysicalNetwork = true, proxyMode = false)
+        assertEquals("Core did not establish its local tunnel in time.", tunnelTimeout)
+
+        val tor = classifyConnectFailure("Tor is not available on this CPU architecture.", otherVpnActive = false, consentMissing = false, hasPhysicalNetwork = true, proxyMode = false)
+        assertEquals("Tor is not available on this CPU architecture.", tor)
+        assertFalse(isConfirmedServerFailure(StopReason.START_FAILED, tor, RecoveryTrigger.CONNECT))
+
+        assertEquals(
+            "Proxy port 10808 is already in use.",
+            classifyConnectFailure("Proxy port 10808 is already in use.", false, false, true, true),
+        )
+        assertEquals(
+            "LAN sharing port 2080 could not be opened.",
+            classifyConnectFailure("LAN sharing port 2080 could not be opened.", false, false, true, false),
+        )
+        assertEquals(
+            "Could not select the locked server.",
+            classifyConnectFailure("Could not select the locked server.", false, false, true, false),
+        )
+        assertEquals(
+            "Could not start. Check the server, VPN permission, selected apps and DNS.",
+            classifyConnectFailure("boom", false, false, true, false),
+        )
+    }
 }

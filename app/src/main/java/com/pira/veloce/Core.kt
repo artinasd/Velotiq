@@ -1067,7 +1067,7 @@ object Core {
             return
         }
         synchronized(testLock) {
-            if (bgReady || Tunnel.live.value.phase != Phase.OFF || bulkRunning || warmKey == key) return
+            if (testCancelled || bgReady || Tunnel.live.value.phase != Phase.OFF || bulkRunning || warmKey == key) return
             runCatching { startWarmCoreLocked(c, bulk, p, key) }
         }
     }
@@ -2118,42 +2118,63 @@ object Core {
         synchronized(testLock) {
             if (Tunnel.live.value.phase in listOf(Phase.STARTING, Phase.STOPPING))
                 return nodes.associate { it.id to reasonJson("Connection changing") }
+            val cancellation = ParallelDelayRunner.Cancellation()
+            activeParallel = cancellation
             AetherRuntime.resetProbeCancel()
-            for (node in nodes) {
-                if (testCancelled) {
-                    record(node, reasonJson("Stopped"))
-                    continue
-                }
-                val json =
-                    try {
-                        val livePort =
-                            AetherRuntime.tunnelPort?.takeIf {
-                                AetherRuntime.tunnelNodeId == node.id
-                            }
-                        if (livePort != null)
-                            delayJson(httpThroughProxy(p, Proxy.Type.SOCKS, livePort))
-                        else {
-                            val session =
-                                AetherRuntime.startProbe(
-                                    c, node,
-                                    all.find {
-                                        it.id ==
-                                            Psiphon.settingsOf(node).partnerId
-                                    },
-                                )
-                            try {
-                                delayJson(httpThroughProxy(p, Proxy.Type.SOCKS, session.port))
-                            } finally {
-                                AetherRuntime.stopProbe(session)
-                            }
-                        }
-                    } catch (_: AetherCancelled) {
-                        reasonJson("Stopped")
-                    } catch (e: Exception) {
-                        if (testCancelled) reasonJson("Stopped")
-                        else reasonJson(e.message ?: "Failed")
+            try {
+                for (node in nodes) {
+                    if (testCancelled || cancellation.isCancelled()) {
+                        record(node, reasonJson("Stopped"))
+                        continue
                     }
-                record(node, json)
+                    val json =
+                        try {
+                            val livePort =
+                                AetherRuntime.tunnelPort?.takeIf {
+                                    AetherRuntime.tunnelNodeId == node.id
+                                }
+                            if (livePort != null)
+                                delayJson(
+                                    httpThroughProxy(
+                                        p,
+                                        Proxy.Type.SOCKS,
+                                        livePort,
+                                        cancellation = cancellation,
+                                    )
+                                )
+                            else {
+                                val session =
+                                    AetherRuntime.startProbe(
+                                        c, node,
+                                        all.find {
+                                            it.id ==
+                                                Psiphon.settingsOf(node).partnerId
+                                        },
+                                    )
+                                try {
+                                    delayJson(
+                                        httpThroughProxy(
+                                            p,
+                                            Proxy.Type.SOCKS,
+                                            session.port,
+                                            cancellation = cancellation,
+                                        )
+                                    )
+                                } finally {
+                                    AetherRuntime.stopProbe(session)
+                                }
+                            }
+                        } catch (_: AetherCancelled) {
+                            reasonJson("Stopped")
+                        } catch (e: Exception) {
+                            if (testCancelled || cancellation.isCancelled()) reasonJson("Stopped")
+                            else reasonJson(e.message ?: "Failed")
+                        }
+                    record(node, json)
+                }
+            } finally {
+                cancellation.cancel()
+                if (activeParallel === cancellation) activeParallel = null
             }
         }
         return results
@@ -2173,6 +2194,8 @@ object Core {
             if (Tunnel.live.value.phase in listOf(Phase.STARTING, Phase.STOPPING))
                 return nodes.associate { it.id to reasonJson("Connection changing") }
             testCancelled = false
+            val cancellation = ParallelDelayRunner.Cancellation()
+            activeParallel = cancellation
             val pool = Executors.newFixedThreadPool(
                 minOf(nodes.size, p.delayConcurrency.coerceIn(1, 32))
             )
@@ -2183,14 +2206,15 @@ object Core {
                             Callable {
                                 val json =
                                     try {
-                                        if (testCancelled) reasonJson("Stopped")
+                                        if (testCancelled || cancellation.isCancelled()) reasonJson("Stopped")
                                         else
                                             delayJson(
-                                                if (icmp) icmpDelay(node, p)
-                                                else tcpDelay(node, p)
+                                                if (icmp) icmpDelay(node, p, cancellation)
+                                                else tcpDelay(node, p, cancellation)
                                             )
                                     } catch (e: Exception) {
-                                        reasonJson(e.message ?: "Failed")
+                                        if (testCancelled || cancellation.isCancelled()) reasonJson("Stopped")
+                                        else reasonJson(e.message ?: "Failed")
                                     }
                                 onResult?.invoke(node.id, json)
                                 node.id to json
@@ -2199,24 +2223,39 @@ object Core {
                     }
                 return futures.map { it.get() }.toMap()
             } finally {
+                cancellation.cancel()
+                if (activeParallel === cancellation) activeParallel = null
                 pool.shutdownNow()
             }
         }
     }
 
-    private fun tcpDelay(node: Node, p: Policy): Int {
+    private fun tcpDelay(
+        node: Node,
+        p: Policy,
+        cancellation: ParallelDelayRunner.Cancellation? = null,
+    ): Int {
         require(node.server.isNotBlank() && node.port > 0) { "No server address" }
         val started = System.nanoTime()
         Socket().use { socket ->
-            socket.connect(
-                InetSocketAddress(node.server, node.port),
-                p.probeTimeout.coerceIn(1, 30) * 1000,
-            )
+            cancellation?.register(socket)
+            try {
+                socket.connect(
+                    InetSocketAddress(node.server, node.port),
+                    p.probeTimeout.coerceIn(1, 30) * 1000,
+                )
+            } finally {
+                cancellation?.unregister(socket)
+            }
         }
         return ((System.nanoTime() - started) / 1_000_000).toInt().coerceAtLeast(1)
     }
 
-    private fun icmpDelay(node: Node, p: Policy): Int {
+    private fun icmpDelay(
+        node: Node,
+        p: Policy,
+        cancellation: ParallelDelayRunner.Cancellation? = null,
+    ): Int {
         require(node.server.isNotBlank()) { "No server address" }
         val timeout = p.probeTimeout.coerceIn(1, 30)
         runCatching {
@@ -2224,11 +2263,20 @@ object Core {
                 ProcessBuilder("/system/bin/ping", "-c", "1", "-W", timeout.toString(), node.server)
                     .redirectErrorStream(true)
                     .start()
-            val output = process.inputStream.bufferedReader().readText()
-            process.waitFor()
-            val match = Regex("time[=<]([0-9.]+) ?ms").find(output)
-            if (match != null)
-                return match.groupValues[1].toDouble().toInt().coerceAtLeast(1)
+            val kill = java.io.Closeable { process.destroyForcibly() }
+            cancellation?.register(kill)
+            try {
+                val output = process.inputStream.bufferedReader().readText()
+                process.waitFor()
+                val match = Regex("time[=<]([0-9.]+) ?ms").find(output)
+                if (match != null)
+                    return match.groupValues[1].toDouble().toInt().coerceAtLeast(1)
+            } finally {
+                cancellation?.unregister(kill)
+            }
+        }
+        if (testCancelled || cancellation?.isCancelled() == true) {
+            throw java.io.IOException("Stopped")
         }
         // Fallback where the ping binary is unavailable or blocked.
         val started = System.nanoTime()
@@ -2253,6 +2301,7 @@ object Core {
         type: Proxy.Type,
         port: Int,
         url: String = p.probeUrl,
+        cancellation: ParallelDelayRunner.Cancellation? = null,
     ): Int =
         DelayProbe.measure(
             url = url,
@@ -2260,11 +2309,16 @@ object Core {
             proxyPort = port,
             timeoutMs = p.probeTimeout.coerceIn(1, 30) * 1000,
             warm = p.warmDelay,
+            cancellation = cancellation,
         )
 
-    private fun waitMixedPort(deadlineMs: Long, port: Int = 12334): Boolean {
+    private fun waitMixedPort(
+        deadlineMs: Long,
+        port: Int = 12334,
+        cancellation: ParallelDelayRunner.Cancellation? = null,
+    ): Boolean {
         val deadline = System.currentTimeMillis() + deadlineMs
-        while (!testCancelled && System.currentTimeMillis() < deadline) {
+        while (!testCancelled && cancellation?.isCancelled() != true && System.currentTimeMillis() < deadline) {
             val open =
                 runCatching {
                         Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 300) }
@@ -2272,7 +2326,7 @@ object Core {
                     }
                     .getOrDefault(false)
             if (open) return true
-            Thread.sleep(250)
+            Thread.sleep(50)
         }
         return false
     }
@@ -2292,6 +2346,8 @@ object Core {
             if (Tunnel.live.value.phase in listOf(Phase.STARTING, Phase.STOPPING))
                 return nodes.associate { it.id to reasonJson("Connection changing") }
             testCancelled = false
+            val cancellation = ParallelDelayRunner.Cancellation()
+            activeParallel = cancellation
             val results = mutableMapOf<String, String>()
             fun record(node: Node, json: String) {
                 synchronized(results) { results[node.id] = json }
@@ -2321,7 +2377,7 @@ object Core {
                     if (group != null) check(selectIn(group, node.id)) { "select failed" }
                     delayJson(
                         try {
-                            httpThroughProxy(p, Proxy.Type.HTTP, port)
+                            httpThroughProxy(p, Proxy.Type.HTTP, port, cancellation = cancellation)
                         } catch (e: Exception) {
                             /**
                              * WireGuard endpoints: the first request
@@ -2350,114 +2406,120 @@ object Core {
                                 port,
                                 if (v6Only) "http://[2606:4700:4700::1111]/"
                                 else "http://1.1.1.1/",
+                                cancellation = cancellation,
                             )
                         }
                     )
                 } catch (e: Exception) {
-                    if (testCancelled) reasonJson("Stopped")
+                    if (testCancelled || cancellation.isCancelled()) reasonJson("Stopped")
                     else reasonJson(e.message ?: "Failed")
                 }
             fun testAll(group: String?, port: Int) {
                 val liveServer = Tunnel.live.value.id
                 for (node in nodes) {
-                    if (testCancelled) record(node, reasonJson("Stopped"))
+                    if (testCancelled || cancellation.isCancelled()) record(node, reasonJson("Stopped"))
                     else if (group == null && node.id != liveServer)
                         record(node, reasonJson("Disconnect to Cold test other servers"))
                     else record(node, testOne(node, group, port))
                 }
             }
 
-            if (bgReady) {
-                // A connected Cold test can probe the selected proxy in place.
-                // Delay tests never change the live selector.
+            try {
+                if (bgReady) {
+                    // A connected Cold test can probe the selected proxy in place.
+                    // Delay tests never change the live selector.
+                    try {
+                        check(waitMixedPort(5_000, mixedPort, cancellation)) { "proxy not ready" }
+                        testAll(null, mixedPort)
+                    } catch (e: Exception) {
+                        val reason = e.message ?: "Failed"
+                        for (node in nodes) if (node.id !in results) record(node, reasonJson(reason))
+                    }
+                    return results
+                }
+                // Disconnected: background core, TUN off, mixed proxy on.
+                stopWarmCoreLocked()
+                val outbounds = JSONArray()
+                val endpoints = JSONArray()
+                val dnsServers = JSONArray()
+                val seenTags = mutableSetOf<String>()
+                val chainInbounds = JSONArray()
+                addTestNodes(
+                    nodes, outbounds, endpoints, dnsServers, seenTags,
+                    chainInbounds, chainPort, upstreamPort,
+                )
+                val testableIds = nodes.filter { it.id in seenTags }.map { it.id }
+                outbounds.put(
+                    JSONObject()
+                        .put("type", "selector")
+                        .put("tag", "select")
+                        .put("outbounds", JSONArray(testableIds))
+                        .put("default", testableIds.first())
+                )
+                val inbounds =
+                    JSONArray()
+                        .put(
+                            JSONObject()
+                                .put("type", "mixed")
+                                .put("tag", "mixed-in")
+                                .put("listen", "127.0.0.1")
+                                .put("listen_port", 12334)
+                                .put("detour", "select")
+                        )
+                for (i in 0 until chainInbounds.length())
+                    inbounds.put(chainInbounds.getJSONObject(i))
+                val config =
+                    JSONObject()
+                        .put("outbounds", outbounds)
+                        .put("inbounds", inbounds)
+                if (endpoints.length() > 0) config.put("endpoints", endpoints)
+                if (dnsServers.length() > 0)
+                    config.put("dns", JSONObject().put("servers", dnsServers))
                 try {
-                    check(waitMixedPort(5_000, mixedPort)) { "proxy not ready" }
-                    testAll(null, mixedPort)
+                    runCatching {
+                        ensureFront(c)
+                        client(FRONT_PORT, callTimeoutMs = 10_000)
+                            .ChangeHiddifySettings()
+                            .executeBlocking(
+                                ChangeHiddifySettingsRequest(
+                                    hiddify_settings_json = settingsJson(p, tun = false, mixed = true)
+                                )
+                            )
+                    }
+                    NetMonitor.start(c)
+                    setupWithPlatform(options(c, 4, BG_PORT), TestPlatform(c.applicationContext))
+                    val reply =
+                        client(BG_PORT, callTimeoutMs = 10_000)
+                            .ChangeHiddifySettings()
+                            .executeBlocking(
+                                ChangeHiddifySettingsRequest(
+                                    hiddify_settings_json = settingsJson(p, tun = false, mixed = true)
+                                )
+                            )
+                    check(reply.message.isBlank()) { reply.message }
+                    coreStart("", withTorBinary(c, config.toString()))
+                    testRunning = true
+                    check(waitMixedPort(30_000, cancellation = cancellation)) { "core proxy did not start" }
+                    /*
+                     * An Aether-exit chain starts its child only now:
+                     * the child dials --upstream through the chain
+                     * inbound this core just opened.
+                     */
+                    beforeTest?.invoke()
+                    testAll("select", 12334)
                 } catch (e: Exception) {
                     val reason = e.message ?: "Failed"
                     for (node in nodes) if (node.id !in results) record(node, reasonJson(reason))
+                } finally {
+                    testRunning = false
+                    runCatching { coreStop() }
+                    runCatching { coreClose(4) }
                 }
                 return results
-            }
-            // Disconnected: background core, TUN off, mixed proxy on.
-            stopWarmCoreLocked()
-            val outbounds = JSONArray()
-            val endpoints = JSONArray()
-            val dnsServers = JSONArray()
-            val seenTags = mutableSetOf<String>()
-            val chainInbounds = JSONArray()
-            addTestNodes(
-                nodes, outbounds, endpoints, dnsServers, seenTags,
-                chainInbounds, chainPort, upstreamPort,
-            )
-            val testableIds = nodes.filter { it.id in seenTags }.map { it.id }
-            outbounds.put(
-                JSONObject()
-                    .put("type", "selector")
-                    .put("tag", "select")
-                    .put("outbounds", JSONArray(testableIds))
-                    .put("default", testableIds.first())
-            )
-            val inbounds =
-                JSONArray()
-                    .put(
-                        JSONObject()
-                            .put("type", "mixed")
-                            .put("tag", "mixed-in")
-                            .put("listen", "127.0.0.1")
-                            .put("listen_port", 12334)
-                            .put("detour", "select")
-                    )
-            for (i in 0 until chainInbounds.length())
-                inbounds.put(chainInbounds.getJSONObject(i))
-            val config =
-                JSONObject()
-                    .put("outbounds", outbounds)
-                    .put("inbounds", inbounds)
-            if (endpoints.length() > 0) config.put("endpoints", endpoints)
-            if (dnsServers.length() > 0)
-                config.put("dns", JSONObject().put("servers", dnsServers))
-            try {
-                runCatching {
-                    ensureFront(c)
-                    client(FRONT_PORT, callTimeoutMs = 10_000)
-                        .ChangeHiddifySettings()
-                        .executeBlocking(
-                            ChangeHiddifySettingsRequest(
-                                hiddify_settings_json = settingsJson(p, tun = false, mixed = true)
-                            )
-                        )
-                }
-                NetMonitor.start(c)
-                setupWithPlatform(options(c, 4, BG_PORT), TestPlatform(c.applicationContext))
-                val reply =
-                    client(BG_PORT, callTimeoutMs = 10_000)
-                        .ChangeHiddifySettings()
-                        .executeBlocking(
-                            ChangeHiddifySettingsRequest(
-                                hiddify_settings_json = settingsJson(p, tun = false, mixed = true)
-                            )
-                        )
-                check(reply.message.isBlank()) { reply.message }
-                coreStart("", withTorBinary(c, config.toString()))
-                testRunning = true
-                check(waitMixedPort(30_000)) { "core proxy did not start" }
-                /*
-                 * An Aether-exit chain starts its child only now:
-                 * the child dials --upstream through the chain
-                 * inbound this core just opened.
-                 */
-                beforeTest?.invoke()
-                testAll("select", 12334)
-            } catch (e: Exception) {
-                val reason = e.message ?: "Failed"
-                for (node in nodes) if (node.id !in results) record(node, reasonJson(reason))
             } finally {
-                testRunning = false
-                runCatching { coreStop() }
-                runCatching { coreClose(4) }
+                cancellation.cancel()
+                if (activeParallel === cancellation) activeParallel = null
             }
-            return results
         }
     }
 
@@ -2790,13 +2852,25 @@ object Core {
 
     /** Reassert the chosen managed server after local readiness, on the service
      * worker. Never leave a selector retry thread running in the next session. */
-    fun selectConnected(node: Node, serverLock: Boolean) {
+    fun selectConnected(
+        node: Node,
+        serverLock: Boolean,
+        shouldContinue: () -> Boolean = { true },
+    ) {
         if (JSONObject(node.outbound).has("_config")) return
-        val selected = runCatching {
-            client(BG_PORT, callTimeoutMs = 3_000).SelectOutbound()
-                .executeBlocking(SelectOutboundRequest(group_tag = "select", outbound_tag = node.id))
-                .code == ResponseCode.OK
-        }.getOrDefault(false)
+        val selected = retrySelectOutbound(
+            maxAttempts = 5,
+            delayMs = 150L,
+            shouldContinue = shouldContinue,
+            sleep = { Thread.sleep(it) },
+        ) {
+            runCatching {
+                client(BG_PORT, callTimeoutMs = 3_000).SelectOutbound()
+                    .executeBlocking(SelectOutboundRequest(group_tag = "select", outbound_tag = node.id))
+                    .code == ResponseCode.OK
+            }.getOrDefault(false)
+        }
+        if (!shouldContinue()) return
         check(selected || !serverLock) { "Could not select the locked server." }
         if (!selected) TunnelLogs.event("warn", "Could not reassert selector; using the Core's first-proxy default.")
     }

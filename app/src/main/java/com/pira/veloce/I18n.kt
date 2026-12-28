@@ -635,6 +635,20 @@ private val Strings: Map<String, Lazy<Map<String, String>>> =
                 "VPN tunnel active" to "تونل VPN فعال است",
                 "Could not start. Check the server, VPN permission, selected apps and DNS." to
                     "شروع نشد. سرور، اجازه VPN، برنامه‌های انتخاب‌شده و DNS را بررسی کن.",
+                "No internet connection. Connect to Wi-Fi or mobile data and try again." to
+                    "اتصال اینترنت برقرار نیست. به Wi-Fi یا داده همراه متصل شو و دوباره امتحان کن.",
+                "Another VPN is active. Disconnect it or check Android VPN settings." to
+                    "یک VPN دیگر فعال است. آن را قطع کن یا تنظیمات VPN اندروید را بررسی کن.",
+                "VPN permission is required. Tap Connect again to allow Arq." to
+                    "اجازه VPN لازم است. برای دادن دسترسی به Arq دوباره روی اتصال بزن.",
+                "VPN permission was blocked by another VPN's Always-on setting. Check Android VPN settings." to
+                    "مجوز VPN توسط تنظیم همیشه روشن یک VPN دیگر مسدود شد. تنظیمات VPN اندروید را بررسی کن.",
+                "Android could not prepare the VPN permission. Check Android VPN settings." to
+                    "اندروید نتوانست مجوز VPN را آماده کند. تنظیمات VPN اندروید را بررسی کن.",
+                "Android could not open the VPN permission dialog. Check Android VPN settings." to
+                    "اندروید نتوانست پنجره مجوز VPN را باز کند. تنظیمات VPN اندروید را بررسی کن.",
+                "Core did not establish its local tunnel in time." to
+                    "هسته نتوانست تونل محلی خود را به‌موقع برقرار کند.",
                 "Android revoked VPN access." to "اندروید دسترسی VPN را لغو کرد.",
                 "CPU architecture" to "معماری پردازنده",
                 "Changing the URL keeps saved servers until the next refresh." to
@@ -1482,6 +1496,20 @@ private val Strings: Map<String, Lazy<Map<String, String>>> =
                 "VPN tunnel active" to "نفق VPN نشط",
                 "Could not start. Check the server, VPN permission, selected apps and DNS." to
                     "تعذر البدء. تحقق من الخادم وإذن VPN والتطبيقات المحددة وDNS.",
+                "No internet connection. Connect to Wi-Fi or mobile data and try again." to
+                    "لا يوجد اتصال بالإنترنت. اتصل بشبكة Wi-Fi أو بيانات الجوال وحاول مجددًا.",
+                "Another VPN is active. Disconnect it or check Android VPN settings." to
+                    "هناك VPN آخر نشط. افصله أو تحقق من إعدادات VPN في Android.",
+                "VPN permission is required. Tap Connect again to allow Arq." to
+                    "إذن VPN مطلوب. اضغط على اتصال مجددًا للسماح لـ Arq.",
+                "VPN permission was blocked by another VPN's Always-on setting. Check Android VPN settings." to
+                    "حُظر إذن VPN بسبب إعداد التشغيل الدائم لـ VPN آخر. تحقق من إعدادات VPN في Android.",
+                "Android could not prepare the VPN permission. Check Android VPN settings." to
+                    "تعذر على Android تحضير إذن VPN. تحقق من إعدادات VPN في Android.",
+                "Android could not open the VPN permission dialog. Check Android VPN settings." to
+                    "تعذر على Android فتح نافذة إذن VPN. تحقق من إعدادات VPN في Android.",
+                "Core did not establish its local tunnel in time." to
+                    "لم تنشئ النواة النفق المحلي في الوقت المناسب.",
                 "Android revoked VPN access." to "ألغى Android الوصول إلى VPN.",
                 "CPU architecture" to "بنية وحدة المعالجة",
                 "Changing the URL keeps saved servers until the next refresh." to
@@ -2316,6 +2344,20 @@ private val Strings: Map<String, Lazy<Map<String, String>>> =
                 "VPN tunnel active" to "VPN 隧道已激活",
                 "Could not start. Check the server, VPN permission, selected apps and DNS." to
                     "无法启动。请检查服务器、VPN 权限、所选应用和 DNS。",
+                "No internet connection. Connect to Wi-Fi or mobile data and try again." to
+                    "无网络连接。请连接 Wi-Fi 或移动数据后重试。",
+                "Another VPN is active. Disconnect it or check Android VPN settings." to
+                    "另一个 VPN 正在运行。请先断开它或检查 Android VPN 设置。",
+                "VPN permission is required. Tap Connect again to allow Arq." to
+                    "需要 VPN 权限。请再次点击连接以允许 Arq。",
+                "VPN permission was blocked by another VPN's Always-on setting. Check Android VPN settings." to
+                    "VPN 权限被另一个 VPN 的始终开启设置阻止。请检查 Android VPN 设置。",
+                "Android could not prepare the VPN permission. Check Android VPN settings." to
+                    "Android 无法准备 VPN 权限。请检查 Android VPN 设置。",
+                "Android could not open the VPN permission dialog. Check Android VPN settings." to
+                    "Android 无法打开 VPN 权限对话框。请检查 Android VPN 设置。",
+                "Core did not establish its local tunnel in time." to
+                    "核心未能及时建立本地隧道。",
                 "Android revoked VPN access." to "Android 已撤销 VPN 访问权限。",
                 "CPU architecture" to "CPU 架构",
                 "Changing the URL keeps saved servers until the next refresh." to
@@ -3167,6 +3209,20 @@ private val Strings: Map<String, Lazy<Map<String, String>>> =
                 "VPN tunnel active" to "VPN-туннель активен",
                 "Could not start. Check the server, VPN permission, selected apps and DNS." to
                     "Не удалось запустить. Проверьте сервер, разрешение VPN, выбранные приложения и DNS.",
+                "No internet connection. Connect to Wi-Fi or mobile data and try again." to
+                    "Нет подключения к интернету. Подключитесь к Wi-Fi или мобильной сети и повторите попытку.",
+                "Another VPN is active. Disconnect it or check Android VPN settings." to
+                    "Активен другой VPN. Отключите его или проверьте настройки VPN в Android.",
+                "VPN permission is required. Tap Connect again to allow Arq." to
+                    "Требуется разрешение VPN. Нажмите «Подключить» ещё раз, чтобы разрешить Arq.",
+                "VPN permission was blocked by another VPN's Always-on setting. Check Android VPN settings." to
+                    "Разрешение VPN заблокировано постоянным VPN другого приложения. Проверьте настройки VPN в Android.",
+                "Android could not prepare the VPN permission. Check Android VPN settings." to
+                    "Android не смог подготовить разрешение VPN. Проверьте настройки VPN в Android.",
+                "Android could not open the VPN permission dialog. Check Android VPN settings." to
+                    "Android не смог открыть окно разрешения VPN. Проверьте настройки VPN в Android.",
+                "Core did not establish its local tunnel in time." to
+                    "Ядро не успело создать локальный туннель.",
                 "Android revoked VPN access." to "Android отозвал доступ к VPN.",
                 "CPU architecture" to "Архитектура процессора",
                 "Changing the URL keeps saved servers until the next refresh." to
@@ -4023,6 +4079,20 @@ private val Strings: Map<String, Lazy<Map<String, String>>> =
                 "VPN tunnel active" to "VPN-Tunnel aktiv",
                 "Could not start. Check the server, VPN permission, selected apps and DNS." to
                     "Start fehlgeschlagen. Prüfe Server, VPN-Berechtigung, ausgewählte Apps und DNS.",
+                "No internet connection. Connect to Wi-Fi or mobile data and try again." to
+                    "Keine Internetverbindung. Verbinde dich mit WLAN oder mobilen Daten und versuche es erneut.",
+                "Another VPN is active. Disconnect it or check Android VPN settings." to
+                    "Ein anderes VPN ist aktiv. Trenne es oder prüfe die Android-VPN-Einstellungen.",
+                "VPN permission is required. Tap Connect again to allow Arq." to
+                    "VPN-Berechtigung erforderlich. Tippe erneut auf Verbinden, um Arq zu erlauben.",
+                "VPN permission was blocked by another VPN's Always-on setting. Check Android VPN settings." to
+                    "Die VPN-Berechtigung wurde durch die Always-on-Einstellung eines anderen VPNs blockiert. Prüfe die Android-VPN-Einstellungen.",
+                "Android could not prepare the VPN permission. Check Android VPN settings." to
+                    "Android konnte die VPN-Berechtigung nicht vorbereiten. Prüfe die Android-VPN-Einstellungen.",
+                "Android could not open the VPN permission dialog. Check Android VPN settings." to
+                    "Android konnte den VPN-Berechtigungsdialog nicht öffnen. Prüfe die Android-VPN-Einstellungen.",
+                "Core did not establish its local tunnel in time." to
+                    "Der Kern hat den lokalen Tunnel nicht rechtzeitig aufgebaut.",
                 "Android revoked VPN access." to "Android hat den VPN-Zugriff widerrufen.",
                 "CPU architecture" to "CPU-Architektur",
                 "Changing the URL keeps saved servers until the next refresh." to
@@ -4873,6 +4943,20 @@ private val Strings: Map<String, Lazy<Map<String, String>>> =
                 "VPN tunnel active" to "VPN tüneli etkin",
                 "Could not start. Check the server, VPN permission, selected apps and DNS." to
                     "Başlatılamadı. Sunucuyu, VPN iznini, seçili uygulamaları ve DNS'i kontrol et.",
+                "No internet connection. Connect to Wi-Fi or mobile data and try again." to
+                    "İnternet bağlantısı yok. Wi-Fi veya mobil veriye bağlanıp tekrar dene.",
+                "Another VPN is active. Disconnect it or check Android VPN settings." to
+                    "Başka bir VPN etkin. Bağlantısını kes veya Android VPN ayarlarını kontrol et.",
+                "VPN permission is required. Tap Connect again to allow Arq." to
+                    "VPN izni gerekli. Arq'a izin vermek için tekrar Bağlan'a dokun.",
+                "VPN permission was blocked by another VPN's Always-on setting. Check Android VPN settings." to
+                    "VPN izni başka bir VPN'in Her zaman açık ayarı tarafından engellendi. Android VPN ayarlarını kontrol et.",
+                "Android could not prepare the VPN permission. Check Android VPN settings." to
+                    "Android VPN iznini hazırlayamadı. Android VPN ayarlarını kontrol et.",
+                "Android could not open the VPN permission dialog. Check Android VPN settings." to
+                    "Android VPN izin iletişim kutusunu açamadı. Android VPN ayarlarını kontrol et.",
+                "Core did not establish its local tunnel in time." to
+                    "Çekirdek yerel tünelini zamanında kuramadı.",
                 "Android revoked VPN access." to "Android VPN erişimini iptal etti.",
                 "CPU architecture" to "CPU mimarisi",
                 "Changing the URL keeps saved servers until the next refresh." to

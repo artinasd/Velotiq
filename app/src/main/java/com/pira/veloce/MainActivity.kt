@@ -212,13 +212,26 @@ fun Veloce(vm: VeloceModel) {
     }
     var quickScanning by remember { mutableStateOf(false) }
     var httpImportPrompt by remember { mutableStateOf<Incoming?>(null) }
-    var permissionPending by rememberSaveable { mutableStateOf(false) }
+    var permissionPending by remember { mutableStateOf(false) }
+    var consentLaunchedAt by remember { mutableLongStateOf(0L) }
     val consent =
         rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
             permissionPending = false
-            if (it.resultCode == android.app.Activity.RESULT_OK && VpnService.prepare(c) == null)
-                Tunnel.launch(c)
-            else vm.message("VPN permission was not granted.")
+            val ok =
+                it.resultCode == android.app.Activity.RESULT_OK &&
+                    runCatching { VpnService.prepare(c) == null }.getOrDefault(false)
+            when {
+                ok -> Tunnel.launch(c)
+                shouldTreatConsentAsBlockedByOtherVpn(
+                    resultOk = it.resultCode == android.app.Activity.RESULT_OK,
+                    elapsedMs = SystemClock.elapsedRealtime() - consentLaunchedAt,
+                    otherVpnActive = ConnectionLog.hasActiveVpnTransport(c),
+                ) ->
+                    vm.message(
+                        "VPN permission was blocked by another VPN's Always-on setting. Check Android VPN settings."
+                    )
+                else -> vm.message("VPN permission was not granted.")
+            }
         }
     fun prepare() {
         // Proxy mode creates no TUN and needs no VPN permission.
@@ -227,11 +240,23 @@ fun Veloce(vm: VeloceModel) {
             Tunnel.launch(c)
             return
         }
-        val intent = VpnService.prepare(c)
+        val prepareResult = runCatching { VpnService.prepare(c) }
+        if (prepareResult.isFailure) {
+            permissionPending = false
+            vm.message("Android could not prepare the VPN permission. Check Android VPN settings.")
+            return
+        }
+        val intent = prepareResult.getOrNull()
         if (intent == null) {
             permissionPending = false
             Tunnel.launch(c)
-        } else consent.launch(intent)
+        } else {
+            consentLaunchedAt = SystemClock.elapsedRealtime()
+            runCatching { consent.launch(intent) }.onFailure {
+                permissionPending = false
+                vm.message("Android could not open the VPN permission dialog. Check Android VPN settings.")
+            }
+        }
     }
     val lanAccess =
         rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
@@ -249,9 +274,14 @@ fun Veloce(vm: VeloceModel) {
             Build.VERSION.SDK_INT >= 37 &&
                 (ui.profile.policy.bypassLan || ui.profile.policy.shareLan) &&
                 c.checkSelfPermission(lan) != PackageManager.PERMISSION_GRANTED
-        )
-            lanAccess.launch(lan)
-        else prepare()
+        ) {
+            runCatching { lanAccess.launch(lan) }.onFailure {
+                permissionPending = false
+                vm.message(
+                    "Local network access was denied. Disable LAN bypass or grant access to continue."
+                )
+            }
+        } else prepare()
     }
     val notifications =
         rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -265,9 +295,10 @@ fun Veloce(vm: VeloceModel) {
             Build.VERSION.SDK_INT >= 33 &&
                 c.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
                     PackageManager.PERMISSION_GRANTED
-        )
-            notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
-        else afterNotification()
+        ) {
+            runCatching { notifications.launch(Manifest.permission.POST_NOTIFICATIONS) }
+                .onFailure { afterNotification() }
+        } else afterNotification()
     }
     fun add(localId: String? = null, presetMode: Int? = null) {
         importLocalId = localId

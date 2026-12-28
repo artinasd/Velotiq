@@ -312,6 +312,11 @@ internal fun isConfirmedServerFailure(
         "Core did not establish its local tunnel",
         "The other config for this chain",
         "Chain core is not running",
+        "No internet connection",
+        "Another VPN is active",
+        "VPN permission is required",
+        "Android could not prepare",
+        "Tor is not available",
     )
     if (nonServerMarkers.any { msg.contains(it, ignoreCase = true) }) return false
     if (reason == StopReason.CORE_STOPPED || trigger == RecoveryTrigger.CORE_STOPPED) return true
