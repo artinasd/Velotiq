@@ -173,34 +173,40 @@ object NetMonitor {
         handler.post(pushTask)
     }
 
-    @Synchronized
     private fun push() {
-        val target = listener ?: return
-        val cm = manager ?: return
-        val network = defaultNetwork
-        val snapshot = if (network == null) InterfaceSnapshot("", -1, false) else {
-            val name = cm.getLinkProperties(network)?.interfaceName ?: return
-            val index = runCatching { NetworkInterface.getByName(name)?.index }.getOrNull()
-            if (index == null) {
-                handler.postDelayed(pushTask, 150)
-                return
+        var callbackToNotify: Pair<String?, String?>? = null
+        synchronized(this) {
+            val target = listener ?: return
+            val cm = manager ?: return
+            val network = defaultNetwork
+            val snapshot = if (network == null) InterfaceSnapshot("", -1, false) else {
+                val name = cm.getLinkProperties(network)?.interfaceName ?: return
+                val index = runCatching { NetworkInterface.getByName(name)?.index }.getOrNull()
+                if (index == null) {
+                    handler.postDelayed(pushTask, 150)
+                    return
+                }
+                val caps = cm.getNetworkCapabilities(network)
+                InterfaceSnapshot(name, index,
+                    caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == false)
             }
-            val caps = cm.getNetworkCapabilities(network)
-            InterfaceSnapshot(name, index,
-                caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == false)
+            val iface = snapshot.name.ifEmpty { "none" }
+            val context = appContext
+            if (context != null && Tunnel.live.value.phase != Phase.OFF && lastLoggedInterface != iface) {
+                val prev = lastLoggedInterface
+                lastLoggedInterface = iface
+                ConnectionLog.recordEvent(context, "NET_CHANGED", "iface=$iface", includeSnapshot = iface != "none")
+                callbackToNotify = prev to iface.takeIf { it != "none" }
+            }
+            if (snapshot != lastInterface) {
+                runCatching {
+                    target.updateDefaultInterface(snapshot.name, snapshot.index, snapshot.metered, false)
+                    lastInterface = snapshot
+                }
+            }
         }
-        val iface = snapshot.name.ifEmpty { "none" }
-        val context = appContext
-        if (context != null && Tunnel.live.value.phase != Phase.OFF && lastLoggedInterface != iface) {
-            val prev = lastLoggedInterface
-            lastLoggedInterface = iface
-            ConnectionLog.recordEvent(context, "NET_CHANGED", "iface=$iface", includeSnapshot = iface != "none")
-            runCatching { onInterfaceChanged?.invoke(prev, iface.takeIf { it != "none" }) }
-        }
-        if (snapshot == lastInterface) return
-        runCatching {
-            target.updateDefaultInterface(snapshot.name, snapshot.index, snapshot.metered, false)
-            lastInterface = snapshot
+        callbackToNotify?.let { (prev, next) ->
+            runCatching { onInterfaceChanged?.invoke(prev, next) }
         }
     }
 

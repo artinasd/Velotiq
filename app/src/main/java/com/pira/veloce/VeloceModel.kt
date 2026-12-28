@@ -454,7 +454,8 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
                                 .first()
                         } ?: return@collectLatest
                     val currentSession = Tunnel.live.value
-                    if (firstResult.median != null && firstResult.median >= 0 &&
+                    if (state.value.profile.policy.testType == "url" &&
+                        firstResult.median != null && firstResult.median >= 0 &&
                         currentSession.phase == Phase.ON &&
                         currentSession.id == session.id &&
                         currentSession.started == session.started
@@ -1753,7 +1754,9 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
                                                 else st.sourcePingProgress
                                             val nextPing = st.ping + updates
                                             Tunnel.pingSnapshot = nextPing
-                                            if (delay.median != null && delay.median >= 0) {
+                                            if (st.profile.policy.testType == "url" &&
+                                                delay.median != null && delay.median >= 0
+                                            ) {
                                                 val liveNow = Tunnel.live.value
                                                 if (liveNow.phase == Phase.ON &&
                                                     pingKey(liveNow.sourceId, liveNow.id) in owned

@@ -1066,8 +1066,9 @@ object Core {
             warmLastUsed = System.currentTimeMillis()
             return
         }
+        val requestedGen = delayGeneration.get()
         synchronized(testLock) {
-            if (testCancelled || bgReady || Tunnel.live.value.phase != Phase.OFF || bulkRunning || warmKey == key) return
+            if (delayGeneration.get() != requestedGen || bgReady || Tunnel.live.value.phase != Phase.OFF || bulkRunning || warmKey == key) return
             runCatching { startWarmCoreLocked(c, bulk, p, key) }
         }
     }

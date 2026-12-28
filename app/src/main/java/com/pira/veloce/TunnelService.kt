@@ -221,9 +221,16 @@ class TunnelService : VpnService(), CorePlatform {
         @Volatile var stopped: String? = null
         @Volatile var routing: VpnRouting? = null
         @Volatile var routingFailure: VpnRoutingFailure? = null
-        val handoverCancellation = ParallelDelayRunner.Cancellation()
+        val handoverGeneration = java.util.concurrent.atomic.AtomicLong()
+        @Volatile var activeHandoverProbe: ParallelDelayRunner.Cancellation? = null
         @Volatile var proxyPort: Int = 12334
         @Volatile var canProbeNode: Boolean = false
+
+        fun cancelHandoverProbe() {
+            handoverGeneration.incrementAndGet()
+            activeHandoverProbe?.cancel()
+            activeHandoverProbe = null
+        }
     }
 
     private class VpnRoutingFailure(message: String) : IllegalStateException(message)
@@ -393,8 +400,12 @@ class TunnelService : VpnService(), CorePlatform {
         }
         if (intent?.action == Tunnel.STOP) {
             val rawReason = StopReason.fromCode(intent.getStringExtra(Tunnel.EXTRA_REASON))
-            val cancelRestart = restartRequested
-            restartRequested = false
+            val cancelRestart = synchronized(this) {
+                val prev = restartRequested
+                restartRequested = false
+                pendingStartTrigger = "connect"
+                prev
+            }
             if (ending && cancelRestart) {
                 ConnectionLog.recordDisconnect(
                     this, rawReason, rawReason.uiSummary(), uptimeMs = 0L,
@@ -888,52 +899,80 @@ class TunnelService : VpnService(), CorePlatform {
             )
         ) return
         handoverTask?.cancel(false)
+        val gen = attempt.handoverGeneration.incrementAndGet()
+        attempt.activeHandoverProbe?.cancel()
+        attempt.activeHandoverProbe = null
         val iface = nextIface!!
         handoverTask =
             worker.schedule(
-                { launchHandoverProbe(attempt, iface) },
+                { launchHandoverProbe(attempt, iface, gen) },
                 HANDOVER_SETTLE_MS,
                 TimeUnit.MILLISECONDS,
             )
     }
 
-    private fun launchHandoverProbe(attempt: ConnectionAttempt, iface: String) {
-        if (!isCurrentAttempt(attempt) || !running || NetMonitor.currentNetwork() == null) return
+    private fun launchHandoverProbe(attempt: ConnectionAttempt, iface: String, gen: Long) {
+        if (attempt.handoverGeneration.get() != gen ||
+            !isCurrentAttempt(attempt) || !running || NetMonitor.currentNetwork() == null
+        ) return
         val probeUrl = policy.probeUrl
         Thread(
             {
-                val firstOk =
-                    runCatching {
-                        DelayProbe.measure(
-                            url = probeUrl,
-                            socks = false,
-                            proxyPort = attempt.proxyPort,
-                            timeoutMs = HANDOVER_PROBE_TIMEOUT_MS,
-                            warm = false,
-                            cancellation = attempt.handoverCancellation,
-                        )
-                    }.isSuccess
-                if (firstOk || !isCurrentAttempt(attempt) || attempt.handoverCancellation.isCancelled()) return@Thread
-                var waited = 0L
-                while (waited < HANDOVER_CONFIRM_DELAY_MS) {
-                    if (!isCurrentAttempt(attempt) || attempt.handoverCancellation.isCancelled()) return@Thread
-                    runCatching { Thread.sleep(100L) }
-                    waited += 100L
+                val probeCancel = ParallelDelayRunner.Cancellation()
+                attempt.activeHandoverProbe = probeCancel
+                try {
+                    if (attempt.handoverGeneration.get() != gen || !isCurrentAttempt(attempt)) {
+                        probeCancel.cancel()
+                        return@Thread
+                    }
+                    val firstOk =
+                        runCatching {
+                            DelayProbe.measure(
+                                url = probeUrl,
+                                socks = false,
+                                proxyPort = attempt.proxyPort,
+                                timeoutMs = HANDOVER_PROBE_TIMEOUT_MS,
+                                warm = false,
+                                cancellation = probeCancel,
+                            )
+                        }.isSuccess
+                    if (firstOk || attempt.handoverGeneration.get() != gen ||
+                        !isCurrentAttempt(attempt) || probeCancel.isCancelled()
+                    ) return@Thread
+                    var waited = 0L
+                    while (waited < HANDOVER_CONFIRM_DELAY_MS) {
+                        if (attempt.handoverGeneration.get() != gen ||
+                            !isCurrentAttempt(attempt) || probeCancel.isCancelled()
+                        ) return@Thread
+                        runCatching { Thread.sleep(100L) }
+                        waited += 100L
+                    }
+                    if (attempt.handoverGeneration.get() != gen ||
+                        !isCurrentAttempt(attempt) || probeCancel.isCancelled() ||
+                        NetMonitor.currentNetwork() == null
+                    ) return@Thread
+                    val secondOk =
+                        runCatching {
+                            DelayProbe.measure(
+                                url = probeUrl,
+                                socks = false,
+                                proxyPort = attempt.proxyPort,
+                                timeoutMs = HANDOVER_PROBE_TIMEOUT_MS,
+                                warm = false,
+                                cancellation = probeCancel,
+                            )
+                        }.isSuccess
+                    if (secondOk || attempt.handoverGeneration.get() != gen ||
+                        !isCurrentAttempt(attempt) || probeCancel.isCancelled() ||
+                        NetMonitor.currentNetwork() == null
+                    ) return@Thread
+                    handleHandoverStall(attempt, iface, gen)
+                } finally {
+                    probeCancel.cancel()
+                    if (attempt.activeHandoverProbe === probeCancel) {
+                        attempt.activeHandoverProbe = null
+                    }
                 }
-                if (!isCurrentAttempt(attempt) || NetMonitor.currentNetwork() == null) return@Thread
-                val secondOk =
-                    runCatching {
-                        DelayProbe.measure(
-                            url = probeUrl,
-                            socks = false,
-                            proxyPort = attempt.proxyPort,
-                            timeoutMs = HANDOVER_PROBE_TIMEOUT_MS,
-                            warm = false,
-                            cancellation = attempt.handoverCancellation,
-                        )
-                    }.isSuccess
-                if (secondOk || !isCurrentAttempt(attempt) || NetMonitor.currentNetwork() == null) return@Thread
-                handleHandoverStall(attempt, iface)
             },
             "veloce-handover-probe",
         ).apply {
@@ -943,8 +982,10 @@ class TunnelService : VpnService(), CorePlatform {
     }
 
     @Synchronized
-    private fun handleHandoverStall(attempt: ConnectionAttempt, iface: String) {
-        if (!isCurrentAttempt(attempt) || !running || handoverRetried || failingOver) return
+    private fun handleHandoverStall(attempt: ConnectionAttempt, iface: String, gen: Long) {
+        if (attempt.handoverGeneration.get() != gen ||
+            !isCurrentAttempt(attempt) || !running || handoverRetried || failingOver
+        ) return
         handoverRetried = true
         ConnectionLog.recordEvent(
             this,
@@ -1198,7 +1239,7 @@ class TunnelService : VpnService(), CorePlatform {
         val handoverRetry = trigger == "handover_stall_retry"
         handoverTask?.cancel(false)
         handoverTask = null
-        connectionAttempt?.handoverCancellation?.cancel()
+        connectionAttempt?.cancelHandoverProbe()
         connectionAttempt = null
         recovering = true
         running = false
@@ -1292,7 +1333,7 @@ class TunnelService : VpnService(), CorePlatform {
             running = false
             handoverTask?.cancel(false)
             handoverTask = null
-            connectionAttempt?.handoverCancellation?.cancel()
+            connectionAttempt?.cancelHandoverProbe()
             connectionAttempt = null
             token
         }
@@ -1478,7 +1519,7 @@ class TunnelService : VpnService(), CorePlatform {
         ending = true
         handoverTask?.cancel(false)
         handoverTask = null
-        connectionAttempt?.handoverCancellation?.cancel()
+        connectionAttempt?.cancelHandoverProbe()
         connectionAttempt = null
         recovering = false
         failingOver = false
@@ -1603,7 +1644,7 @@ class TunnelService : VpnService(), CorePlatform {
         val wasRunning = running
         handoverTask?.cancel(false)
         handoverTask = null
-        connectionAttempt?.handoverCancellation?.cancel()
+        connectionAttempt?.cancelHandoverProbe()
         connectionAttempt = null
         recovering = true
         failingOver = false
@@ -1770,7 +1811,7 @@ class TunnelService : VpnService(), CorePlatform {
         restartRequested = false
         handoverTask?.cancel(false)
         handoverTask = null
-        connectionAttempt?.handoverCancellation?.cancel()
+        connectionAttempt?.cancelHandoverProbe()
         NetMonitor.onInterfaceChanged = null
         if (!ending && (starting || running || recovering || failingOver)) {
             cancelled = true
