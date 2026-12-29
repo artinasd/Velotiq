@@ -875,11 +875,11 @@ fun Settings(
                 d = d.copy(autoRecoverRevoke = it)
             }
             Toggle(
-                "Refresh on launch",
-                "Update feeds older than 24 hours when disconnected",
-                d.refresh,
+                "Auto update & ping",
+                "Update all profiles and test ping on launch",
+                d.autoUpdateAndPing,
             ) {
-                d = d.copy(refresh = it)
+                d = d.copy(autoUpdateAndPing = it)
             }
         }
         CardBox {

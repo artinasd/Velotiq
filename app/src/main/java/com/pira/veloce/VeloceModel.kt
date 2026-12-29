@@ -132,6 +132,61 @@ data class SourceRefreshOutcome(
     val error: String? = null,
 )
 
+/** Phase for the automatic launch update-then-ping sequence. */
+enum class LaunchSyncPhase { IDLE, UPDATING, PINGING }
+
+/** UI state for the automatic launch update-then-ping sequence. */
+data class LaunchSyncState(
+    val phase: LaunchSyncPhase = LaunchSyncPhase.IDLE,
+    val completedSources: Int = 0,
+    val totalSources: Int = 0,
+    val currentSourceName: String = "",
+) {
+    val active: Boolean
+        get() = phase != LaunchSyncPhase.IDLE
+
+    val updateFraction: Float
+        get() =
+            if (totalSources <= 0) 0f
+            else ((completedSources + 0.15f) / totalSources.toFloat()).coerceIn(0f, 1f)
+}
+
+internal fun shouldRunLaunchSync(
+    policy: Policy,
+    sources: List<Source>,
+    tunnelPhase: Phase,
+): Boolean =
+    policy.autoUpdateAndPing && tunnelPhase == Phase.OFF && sources.isNotEmpty()
+
+internal fun canManualStopTesting(
+    launchSyncActive: Boolean,
+    hasLockedTest: Boolean,
+    force: Boolean,
+): Boolean = force || (!launchSyncActive && !hasLockedTest)
+
+internal fun pingSortKey(delay: Delay?): Int =
+    when {
+        delay == null || delay.busy || delay.problem == "Stopped" -> Int.MAX_VALUE - 1
+        delay.median != null && delay.median >= 0 -> delay.median
+        else -> Int.MAX_VALUE
+    }
+
+internal fun sortNodesByPing(
+    sourceId: String,
+    nodes: List<Node>,
+    ping: Map<String, Delay>,
+): List<Node> =
+    nodes.sortedBy { pingSortKey(ping[pingKey(sourceId, it.id)]) }
+
+internal fun formatLaunchUpdateSubtitle(
+    sync: LaunchSyncState,
+    lang: String = "en",
+): String =
+    if (sync.totalSources > 1)
+        "${tr(lang, "Updating profiles")} · ${(sync.completedSources + 1).coerceAtMost(sync.totalSources)}/${sync.totalSources}"
+    else
+        tr(lang, "Updating profile…")
+
 /** UI state for the in-app profile refresh modal. */
 data class RefreshModalState(
     val phase: RefreshPhase,
@@ -183,6 +238,7 @@ data class ScreenState(
     val imports: Int = 0,
     val serverLabels: ServerListLabels = ServerListLabels(),
     val refreshModal: RefreshModalState? = null,
+    val launchSync: LaunchSyncState = LaunchSyncState(),
 )
 
 /** Main view model (see the file header). */
@@ -192,8 +248,10 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
     private val pending = MutableStateFlow<Incoming?>(null)
     private var reconnectJob: Job? = null
     private var refreshJob: Job? = null
+    private var launchSyncJob: Job? = null
     private var failoverProbeJob: Job? = null
     @Volatile private var activeRefreshCall: okhttp3.Call? = null
+    @Volatile private var launchSyncCall: okhttp3.Call? = null
 
     /*
      * Serializes all Vault mutations so quiet taps (server selection,
@@ -204,6 +262,8 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
     private var pendingPolicy: Pair<Policy, () -> Unit>? = null
     private var pendingSelection: Triple<String, String, () -> Unit>? = null
     private var pendingServerLock: Boolean? = null
+    private var pendingAutoUpdateAndPing: Boolean? = null
+    private var pendingSortByPing: Boolean? = null
     private val pendingAfterWrite = mutableListOf<() -> Unit>()
 
     /**
@@ -215,6 +275,8 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
             !mutating &&
                 pendingSelection == null &&
                 pendingServerLock == null &&
+                pendingAutoUpdateAndPing == null &&
+                pendingSortByPing == null &&
                 pendingPolicy == null
         ) {
             action()
@@ -234,6 +296,18 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
         if (nextLock != null) {
             pendingServerLock = null
             setServerLock(nextLock)
+            return
+        }
+        val nextAutoSync = pendingAutoUpdateAndPing
+        if (nextAutoSync != null) {
+            pendingAutoUpdateAndPing = null
+            setAutoUpdateAndPing(nextAutoSync)
+            return
+        }
+        val nextSort = pendingSortByPing
+        if (nextSort != null && !state.value.busy) {
+            pendingSortByPing = null
+            setSortByPing(nextSort)
             return
         }
         val nextPolicy = pendingPolicy
@@ -289,6 +363,7 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
         val job: Job,
         val all: Boolean,
         val sourceId: String?,
+        val locked: Boolean = false,
     )
     private val activeTests = mutableListOf<ActiveTest>()
     private var allPingSummaryJob: Job? = null
@@ -340,6 +415,11 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
             .callTimeout(30, TimeUnit.SECONDS)
             .followSslRedirects(false)
             .build()
+    private val launchSyncHttp =
+        http.newBuilder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .callTimeout(15, TimeUnit.SECONDS)
+            .build()
 
     init {
         ConnectionLog.installCrashHandler(app)
@@ -382,25 +462,22 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
                 watchAutoSwitch()
                 watchHomePing()
                 watchQuickControls()
+                watchTunnelForLaunchSync()
                 viewModelScope.launch {
-                    // Let the first frames draw before competing
-                    // for CPU with core setup, the update check
-                    // and any expired-subscription refresh.
-                    delay(2500)
                     val ready =
                         withContext(Dispatchers.IO) {
                             runCatching { Core.coreVersion(app) }.isSuccess
                         }
                     if (!ready) state.update { it.copy(core = "Unavailable") }
-                    if (p.policy.autoUpdate) checkUpdates()
-                    if (p.policy.refresh && Tunnel.live.value.phase == Phase.OFF) {
-                        val expired =
-                            p.sources.filter {
-                                it.url.isNotBlank() &&
-                                    System.currentTimeMillis() - it.updated > 86400000L
-                            }
-                        if (expired.isNotEmpty()) refresh(expired, silent = true)
+                }
+                if (p.policy.autoUpdate) {
+                    viewModelScope.launch {
+                        delay(2500)
+                        checkUpdates()
                     }
+                }
+                if (shouldRunLaunchSync(p.policy, p.sources, Tunnel.live.value.phase)) {
+                    runLaunchSync()
                 }
             } catch (_: Exception) {
                 state.value =
@@ -419,6 +496,167 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
                 Triple(ui.profile.currentRef, ui.profile.current?.name, ui.profile.policy.language)
             }.distinctUntilChanged().collect { QuickToggle.refresh(app) }
         }
+    }
+
+    private fun watchTunnelForLaunchSync() {
+        viewModelScope.launch {
+            Tunnel.live
+                .map { it.phase }
+                .distinctUntilChanged()
+                .collect { phase ->
+                    if (phase != Phase.OFF && state.value.launchSync.active) {
+                        abortLaunchSyncForTunnel()
+                    }
+                }
+        }
+    }
+
+    private fun abortLaunchSyncForTunnel() {
+        launchSyncCall?.cancel()
+        launchSyncCall = null
+        launchSyncJob?.cancel()
+        launchSyncJob = null
+        if (activeTests.any { it.locked }) {
+            stopTesting(summarize = false, force = true)
+        }
+        state.update {
+            if (it.launchSync.active) it.copy(launchSync = LaunchSyncState()) else it
+        }
+    }
+
+    private suspend fun commitLaunchRefreshedSources(updatedById: Map<String, Source>) {
+        if (updatedById.isEmpty()) return
+        suspendCancellableCoroutine<Unit> { cont ->
+            afterPendingWrite {
+                if (cont.isActive) cont.resumeWith(Result.success(Unit))
+            }
+        }
+        if (Tunnel.live.value.phase != Phase.OFF) return
+        mutating = true
+        try {
+            val (fixed, labels) =
+                withContext(Dispatchers.IO) {
+                    val base = state.value.profile
+                    val merged =
+                        base.copy(
+                            sources = base.sources.map { updatedById[it.id] ?: it }
+                        )
+                    if (merged.sources.sumOf { it.nodes.size } > 3000)
+                        throw ImportError("Total server limit (3,000) exceeded.")
+                    val normalized = merged.normalizedSelection()
+                    val nextLabels = ServerListLabels.from(normalized)
+                    Vault.write(app, normalized)
+                    normalized to nextLabels
+                }
+            state.update { st ->
+                val nextPing = prunePingForProfile(st.ping, fixed)
+                Tunnel.pingSnapshot = nextPing
+                st.copy(
+                    profile = fixed,
+                    serverLabels = labels,
+                    ping = nextPing,
+                    sourcePingProgress = pruneSourcePingProgress(st.sourcePingProgress, fixed),
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            // Keep previously saved servers untouched if commit fails.
+        } finally {
+            mutating = false
+            drainPendingMutations()
+        }
+    }
+
+    private fun runLaunchSync() {
+        if (launchSyncJob != null || state.value.launchSync.active) return
+        val initial = state.value
+        if (!shouldRunLaunchSync(initial.profile.policy, initial.profile.sources, Tunnel.live.value.phase)) {
+            return
+        }
+        val remoteTargets = initial.profile.sources.filter { it.url.isNotBlank() }
+        val startPhase =
+            if (remoteTargets.isNotEmpty()) LaunchSyncPhase.UPDATING else LaunchSyncPhase.PINGING
+        state.update {
+            it.copy(
+                launchSync =
+                    LaunchSyncState(
+                        phase = startPhase,
+                        completedSources = 0,
+                        totalSources = remoteTargets.size,
+                        currentSourceName = remoteTargets.firstOrNull()?.name.orEmpty(),
+                    )
+            )
+        }
+        launchSyncJob =
+            viewModelScope.launch {
+                var handedOffToPing = false
+                try {
+                    yield()
+                    if (Tunnel.live.value.phase != Phase.OFF) return@launch
+                    if (remoteTargets.isNotEmpty()) {
+                        val updatedById = linkedMapOf<String, Source>()
+                        for ((index, s) in remoteTargets.withIndex()) {
+                            ensureActive()
+                            if (Tunnel.live.value.phase != Phase.OFF) return@launch
+                            state.update { st ->
+                                st.copy(
+                                    launchSync =
+                                        LaunchSyncState(
+                                            phase = LaunchSyncPhase.UPDATING,
+                                            completedSources = index,
+                                            totalSources = remoteTargets.size,
+                                            currentSourceName = s.name,
+                                        )
+                                )
+                            }
+                            try {
+                                val updated =
+                                    withContext(Dispatchers.IO) {
+                                        val feed = fetch(s.url, client = launchSyncHttp) {
+                                            launchSyncCall = it
+                                        }
+                                        val nodes = parse(feed.body).first
+                                        s.copy(
+                                            name = feed.title?.takeIf { s.autoName } ?: s.name,
+                                            updated = System.currentTimeMillis(),
+                                            nodes = nodes,
+                                        )
+                                    }
+                                updatedById[s.id] = updated
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Throwable) {
+                                if (!currentCoroutineContext().isActive) throw CancellationException()
+                            }
+                        }
+                        ensureActive()
+                        if (Tunnel.live.value.phase != Phase.OFF) return@launch
+                        if (updatedById.isNotEmpty()) {
+                            commitLaunchRefreshedSources(updatedById)
+                        }
+                    }
+                    ensureActive()
+                    if (Tunnel.live.value.phase != Phase.OFF) return@launch
+                    val latestProfile = state.value.profile
+                    val allTargets = latestProfile.sources.flatMap { s -> s.nodes.map { s.id to it } }
+                    val plan = buildPingPlan(allTargets, state.value.ping)
+                    if (plan.todo.isEmpty()) return@launch
+                    state.update { st ->
+                        st.copy(launchSync = LaunchSyncState(phase = LaunchSyncPhase.PINGING))
+                    }
+                    handedOffToPing =
+                        measureTargets(allTargets, all = true, sourceId = null, locked = true)
+                } finally {
+                    launchSyncCall = null
+                    if (launchSyncJob === coroutineContext[Job]) launchSyncJob = null
+                    if (!handedOffToPing) {
+                        state.update {
+                            if (it.launchSync.active) it.copy(launchSync = LaunchSyncState()) else it
+                        }
+                    }
+                }
+            }
     }
 
     /**
@@ -564,16 +802,17 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
         after: (() -> Unit)? = null,
         allowConnected: Boolean = false,
         showBusy: Boolean = true,
+        stopTests: Boolean = true,
     ) {
         val old = state.value
         if (old.locked || old.loading || old.busy) return
         if (mutating) {
             if (showBusy) {
-                afterPendingWrite { change(error, transform, after, allowConnected, showBusy) }
+                afterPendingWrite { change(error, transform, after, allowConnected, showBusy, stopTests) }
             }
             return
         }
-        if (old.testing) stopTesting(summarize = false)
+        if (stopTests && old.testing && !old.launchSync.active) stopTesting(summarize = false)
         if (!allowConnected && Tunnel.live.value.phase != Phase.OFF) {
             message("Disconnect before changing this setting.")
             return
@@ -684,7 +923,13 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
             { p ->
                 check(policy.mode != "only" || policy.packages.isNotEmpty())
                 Core.validatePolicy(policy.json().toString())
-                p.copy(policy = policy.copy(serverLock = p.policy.serverLock)) to "Settings saved"
+                p.copy(
+                    policy =
+                        policy.copy(
+                            serverLock = p.policy.serverLock,
+                            sortByPing = p.policy.sortByPing,
+                        )
+                ) to "Settings saved"
             },
             {
                 Tunnel.autoRecoverRevoke = policy.autoRecoverRevoke
@@ -693,6 +938,7 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
                     scheduleReconnect()
             },
             allowConnected = true,
+            stopTests = policyAffectsPing(oldPolicy, policy),
         )
     }
 
@@ -722,6 +968,52 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
             { p -> p.copy(policy = p.policy.copy(serverLock = enabled)) to note },
             allowConnected = true,
             showBusy = false,
+            stopTests = false,
+        )
+    }
+
+    /**
+     * Toggle automatic launch update-then-ping live without interrupting
+     * an in-progress launch sync or touching the running tunnel.
+     */
+    fun setAutoUpdateAndPing(enabled: Boolean) {
+        val old = state.value
+        if (old.locked || old.loading || old.busy) return
+        state.update {
+            it.copy(profile = it.profile.copy(policy = it.profile.policy.copy(autoUpdateAndPing = enabled)))
+        }
+        if (mutating) {
+            pendingAutoUpdateAndPing = enabled
+            return
+        }
+        change(
+            "Could not save auto-update setting.",
+            { p -> p.copy(policy = p.policy.copy(autoUpdateAndPing = enabled)) to null },
+            allowConnected = true,
+            showBusy = false,
+            stopTests = false,
+        )
+    }
+
+    /**
+     * Toggle Sort by ping live with immediate visual response and quiet persistence.
+     */
+    fun setSortByPing(enabled: Boolean) {
+        val old = state.value
+        if (old.locked || old.loading) return
+        state.update {
+            it.copy(profile = it.profile.copy(policy = it.profile.policy.copy(sortByPing = enabled)))
+        }
+        if (mutating || old.busy) {
+            pendingSortByPing = enabled
+            return
+        }
+        change(
+            "Could not save sort setting.",
+            { p -> p.copy(policy = p.policy.copy(sortByPing = enabled)) to null },
+            allowConnected = true,
+            showBusy = false,
+            stopTests = false,
         )
     }
 
@@ -758,6 +1050,7 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
             },
             allowConnected = true,
             showBusy = false,
+            stopTests = false,
         )
     }
 
@@ -849,6 +1142,7 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
 
     private fun fetch(
         url: String,
+        client: OkHttpClient = http,
         onCall: ((okhttp3.Call?) -> Unit)? = null,
     ): SubscriptionFeed {
         val u = Subscriptions.checked(url)
@@ -857,7 +1151,7 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
                 .url(u)
                 .header("User-Agent", "Veloce/" + BuildConfig.VERSION_NAME)
                 .build()
-        val call = http.newCall(req)
+        val call = client.newCall(req)
         onCall?.invoke(call)
         return try {
             call.execute().use { r ->
@@ -1400,7 +1694,7 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
         val targets = sources.filter { it.url.isNotBlank() }
         if (targets.isEmpty()) return
         val old = state.value
-        if (old.locked || old.loading || old.busy) return
+        if (old.locked || old.loading || old.busy || old.launchSync.active) return
         if (mutating) {
             afterPendingWrite { refresh(sources, silent) }
             return
@@ -1559,6 +1853,7 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
                 } finally {
                     activeRefreshCall = null
                     if (refreshJob === coroutineContext[Job]) refreshJob = null
+                    drainPendingMutations()
                 }
             }
         refreshJob = launched
@@ -1569,6 +1864,7 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
         refreshJob?.cancel()
         refreshJob = null
         state.update { it.copy(busy = false, refreshModal = null) }
+        drainPendingMutations()
     }
 
     fun dismissRefreshModal() {
@@ -1674,7 +1970,10 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun stopTesting(summarize: Boolean = true) {
+    fun stopTesting(summarize: Boolean = true, force: Boolean = false) {
+        if (!canManualStopTesting(state.value.launchSync.active, activeTests.any { it.locked }, force)) {
+            return
+        }
         // Invalidate callbacks before touching the native core: an old run
         // must never update a row belonging to a fresh tap.
         val wasAllRunning =
@@ -1741,7 +2040,7 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
         }
 
     fun measureSource(source: Source) {
-        if (state.value.busy || source.nodes.isEmpty()) return
+        if (state.value.busy || state.value.launchSync.active || source.nodes.isEmpty()) return
         if (mutating) {
             afterPendingWrite { measureSource(source) }
             return
@@ -1751,7 +2050,7 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun measureAll(sources: List<Source>) {
-        if (state.value.busy) return
+        if (state.value.busy || state.value.launchSync.active) return
         if (mutating) {
             afterPendingWrite { measureAll(sources) }
             return
@@ -1763,7 +2062,7 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun measureNode(sourceId: String, node: Node) {
-        if (state.value.busy) return
+        if (state.value.busy || state.value.launchSync.active) return
         if (mutating) {
             afterPendingWrite { measureNode(sourceId, node) }
             return
@@ -1775,11 +2074,16 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
         targets: List<Pair<String, Node>>,
         all: Boolean,
         sourceId: String?,
-    ) {
+        locked: Boolean = false,
+    ): Boolean {
         val phase = Tunnel.live.value.phase
-        if (state.value.busy || targets.isEmpty() || phase == Phase.STARTING || phase == Phase.STOPPING) return
+        if (
+            state.value.busy ||
+                targets.isEmpty() ||
+                (if (locked) phase != Phase.OFF else (phase == Phase.STARTING || phase == Phase.STOPPING))
+        ) return false
         val plan = buildPingPlan(targets, state.value.ping)
-        if (plan.todo.isEmpty()) return
+        if (plan.todo.isEmpty()) return false
         val isBatch = all || sourceId != null
         val epoch = testEpoch.get()
         val serial = testSerial.incrementAndGet()
@@ -1895,7 +2199,11 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
                 } finally {
                     activeTests.remove(entry)
                     state.update { s ->
-                        if (testEpoch.get() != epoch) return@update s
+                        val nextLaunchSync =
+                            if (locked) LaunchSyncState() else s.launchSync
+                        if (testEpoch.get() != epoch) {
+                            return@update if (locked && s.launchSync.active) s.copy(launchSync = nextLaunchSync) else s
+                        }
                         val finalStatus =
                             if (completedNormally) PingBatchStatus.COMPLETED
                             else PingBatchStatus.STOPPED
@@ -1925,6 +2233,7 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
                             testingSources = activeTests.mapNotNullTo(HashSet()) { t -> t.sourceId },
                             allPingProgress = nextAll,
                             sourcePingProgress = nextSources,
+                            launchSync = nextLaunchSync,
                             ping =
                                 s.ping.mapValues { (key, v) ->
                                     if (v.busy && key in plan.targetKeys && testOwners[key] == serial)
@@ -1948,7 +2257,7 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
                     for (key in plan.targetKeys) testOwners.remove(key, serial)
                 }
             }
-        entry = ActiveTest(job, all = all, sourceId = sourceId)
+        entry = ActiveTest(job, all = all, sourceId = sourceId, locked = locked)
         activeTests += entry
         state.update { st ->
             val nextAll =
@@ -1985,18 +2294,25 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
             )
         }
         job.start()
+        return true
     }
 
     override fun onCleared() {
         pendingPolicy = null
         pendingSelection = null
         pendingServerLock = null
+        pendingAutoUpdateAndPing = null
+        pendingSortByPing = null
         pendingAfterWrite.clear()
         failoverProbeJob?.cancel()
+        launchSyncCall?.cancel()
+        launchSyncJob?.cancel()
         activeRefreshCall?.cancel()
         refreshJob?.cancel()
         cancelSummaryJobs()
-        if (state.value.testing) stopTesting(summarize = false)
+        if (state.value.testing || state.value.launchSync.active) {
+            stopTesting(summarize = false, force = true)
+        }
         super.onCleared()
     }
 }

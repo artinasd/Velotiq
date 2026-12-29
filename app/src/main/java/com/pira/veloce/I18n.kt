@@ -423,6 +423,13 @@ private val Strings: Map<String, Lazy<Map<String, String>>> =
                 "Refresh on launch" to "به‌روزرسانی هنگام اجرا",
                 "Update feeds older than 24 hours when disconnected" to
                     "وقتی قطع هستی، فیدهای قدیمی‌تر از ۲۴ ساعت را به‌روز کن",
+                "Auto update & ping" to "به‌روزرسانی و پینگ خودکار",
+                "Update all profiles and test ping on launch" to
+                    "هنگام اجرا همه پروفایل‌ها را به‌روزرسانی و پینگ را بررسی کن",
+                "Updating servers…" to "در حال به‌روزرسانی سرورها…",
+                "Checking server speeds…" to "در حال بررسی سرعت سرورها…",
+                "Updating profile…" to "در حال به‌روزرسانی پروفایل…",
+                "Updating profiles" to "در حال به‌روزرسانی پروفایل‌ها",
                 "Transport" to "ترنسپورت",
                 "Mux · compatible protocols only" to "Mux · فقط پروتکل‌های سازگار",
                 "Max streams · 1–256" to "حداکثر استریم · ۱ تا ۲۵۶",
@@ -1287,6 +1294,13 @@ private val Strings: Map<String, Lazy<Map<String, String>>> =
                 "Refresh on launch" to "التحديث عند التشغيل",
                 "Update feeds older than 24 hours when disconnected" to
                     "تحديث الخلاصات الأقدم من 24 ساعة عند قطع الاتصال",
+                "Auto update & ping" to "تحديث واختبار تلقائي",
+                "Update all profiles and test ping on launch" to
+                    "تحديث جميع الملفات واختبار البينج عند التشغيل",
+                "Updating servers…" to "جارٍ تحديث الخوادم…",
+                "Checking server speeds…" to "جارٍ فحص سرعة الخوادم…",
+                "Updating profile…" to "جارٍ تحديث الملف…",
+                "Updating profiles" to "جارٍ تحديث الملفات",
                 "Transport" to "النقل",
                 "Mux · compatible protocols only" to "Mux · البروتوكولات المتوافقة فقط",
                 "Max streams · 1–256" to "الحد الأقصى للتدفقات · 1–256",
@@ -2144,6 +2158,12 @@ private val Strings: Map<String, Lazy<Map<String, String>>> =
                 "gVisor" to "gVisor",
                 "Refresh on launch" to "启动时刷新",
                 "Update feeds older than 24 hours when disconnected" to "断开时更新超过 24 小时的订阅源",
+                "Auto update & ping" to "自动更新并测速",
+                "Update all profiles and test ping on launch" to "启动时更新所有配置并测试延迟",
+                "Updating servers…" to "正在更新服务器…",
+                "Checking server speeds…" to "正在检测服务器延迟…",
+                "Updating profile…" to "正在更新配置…",
+                "Updating profiles" to "正在更新配置",
                 "Transport" to "传输",
                 "Mux · compatible protocols only" to "Mux · 仅兼容协议",
                 "Max streams · 1–256" to "最大流数 · 1–256",
@@ -2996,6 +3016,13 @@ private val Strings: Map<String, Lazy<Map<String, String>>> =
                 "Refresh on launch" to "Обновлять при запуске",
                 "Update feeds older than 24 hours when disconnected" to
                     "Обновлять ленты старше 24 часов при отключении",
+                "Auto update & ping" to "Автообновление и пинг",
+                "Update all profiles and test ping on launch" to
+                    "Обновлять все профили и проверять пинг при запуске",
+                "Updating servers…" to "Обновление серверов…",
+                "Checking server speeds…" to "Проверка скорости серверов…",
+                "Updating profile…" to "Обновление профиля…",
+                "Updating profiles" to "Обновление профилей",
                 "Transport" to "Транспорт",
                 "Mux · compatible protocols only" to "Mux · только совместимые протоколы",
                 "Max streams · 1–256" to "Макс. потоков · 1–256",
@@ -3864,6 +3891,13 @@ private val Strings: Map<String, Lazy<Map<String, String>>> =
                 "Refresh on launch" to "Beim Start aktualisieren",
                 "Update feeds older than 24 hours when disconnected" to
                     "Feeds älter als 24 Stunden bei Trennung aktualisieren",
+                "Auto update & ping" to "Auto-Update & Ping",
+                "Update all profiles and test ping on launch" to
+                    "Beim Start alle Profile aktualisieren und Ping testen",
+                "Updating servers…" to "Server werden aktualisiert…",
+                "Checking server speeds…" to "Servergeschwindigkeiten werden geprüft…",
+                "Updating profile…" to "Profil wird aktualisiert…",
+                "Updating profiles" to "Profile werden aktualisiert",
                 "Transport" to "Transport",
                 "Mux · compatible protocols only" to "Mux · nur kompatible Protokolle",
                 "Max streams · 1–256" to "Max. Streams · 1–256",
@@ -4731,6 +4765,13 @@ private val Strings: Map<String, Lazy<Map<String, String>>> =
                 "Refresh on launch" to "Başlangıçta yenile",
                 "Update feeds older than 24 hours when disconnected" to
                     "Bağlantı kesikken 24 saatten eski akışları güncelle",
+                "Auto update & ping" to "Otomatik güncelle & ping",
+                "Update all profiles and test ping on launch" to
+                    "Başlangıçta tüm profilleri güncelle ve ping ölç",
+                "Updating servers…" to "Sunucular güncelleniyor…",
+                "Checking server speeds…" to "Sunucu hızları kontrol ediliyor…",
+                "Updating profile…" to "Profil güncelleniyor…",
+                "Updating profiles" to "Profiller güncelleniyor",
                 "Transport" to "Taşıma",
                 "Mux · compatible protocols only" to "Mux · yalnızca uyumlu protokoller",
                 "Max streams · 1–256" to "En fazla akış · 1–256",

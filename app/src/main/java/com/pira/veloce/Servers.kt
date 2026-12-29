@@ -55,9 +55,12 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -679,7 +682,9 @@ fun Servers(
 ) {
     val p = ui.profile
     var collapsed by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
-    var fastFirst by rememberSaveable { mutableStateOf(false) }
+    val sortByPing = p.policy.sortByPing
+    val launchUpdating = ui.launchSync.phase == LaunchSyncPhase.UPDATING
+    val launchSyncActive = ui.launchSync.active
     var copying by remember { mutableStateOf<Source?>(null) }
     var creatingLocal by remember { mutableStateOf(false) }
     var choosingSubscription by remember { mutableStateOf(false) }
@@ -711,11 +716,16 @@ fun Servers(
                 ).toString()
             }
         }
-    val sortedNodes = if (fastFirst) remember(p.sources, ui.ping, collapsed) {
-        p.sources.filter { it.id !in collapsed }.associate { source ->
-            source.id to source.nodes.sortedBy { ui.ping[pingKey(source.id, it.id)]?.median ?: Int.MAX_VALUE }
+    val sortedNodes =
+        if (sortByPing) {
+            remember(p.sources, ui.ping, collapsed) {
+                p.sources.filter { it.id !in collapsed }.associate { source ->
+                    source.id to sortNodesByPing(source.id, source.nodes, ui.ping)
+                }
+            }
+        } else {
+            emptyMap()
         }
-    } else emptyMap()
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -737,7 +747,18 @@ fun Servers(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        if (allProgress != null) {
+                        if (launchUpdating) {
+                            Text(
+                                formatLaunchUpdateSubtitle(ui.launchSync, lang),
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp,
+                                color = palette.testingText,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                style = tnumStyle,
+                            )
+                        } else if (allProgress != null) {
                             val subText = formatPingBatchSubtitle(allProgress)
                             val styledSub = remember(subText, allRunning, palette.separator) {
                                 if (allRunning) AnnotatedString(subText)
@@ -765,19 +786,54 @@ fun Servers(
                         }
                     }
                     if (canTestAll) {
-                        IconButton(onClick = { fastFirst = !fastFirst }) {
+                        val sortStrokeColor = tint.copy(alpha = 0.35f)
+                        IconButton(
+                            onClick = { vm.setSortByPing(!sortByPing) },
+                            modifier = Modifier
+                                .semantics {
+                                    role = Role.Switch
+                                    stateDescription = tr(lang, if (sortByPing) "On" else "Off")
+                                }
+                                .then(
+                                    if (sortByPing) {
+                                        Modifier.drawBehind {
+                                            val inset = 6.dp.toPx()
+                                            val strokePx = 1.dp.toPx()
+                                            val half = strokePx / 2f
+                                            val w = (size.width - inset * 2f).coerceAtLeast(0f)
+                                            val h = (size.height - inset * 2f).coerceAtLeast(0f)
+                                            val r = 10.dp.toPx()
+                                            drawRoundRect(
+                                                color = palette.stopActiveBg,
+                                                topLeft = Offset(inset, inset),
+                                                size = Size(w, h),
+                                                cornerRadius = CornerRadius(r),
+                                            )
+                                            drawRoundRect(
+                                                color = sortStrokeColor,
+                                                topLeft = Offset(inset + half, inset + half),
+                                                size = Size((w - strokePx).coerceAtLeast(0f), (h - strokePx).coerceAtLeast(0f)),
+                                                cornerRadius = CornerRadius((r - half).coerceAtLeast(0f)),
+                                                style = Stroke(strokePx),
+                                            )
+                                        }
+                                    } else Modifier
+                                ),
+                        ) {
                             Icon(
                                 Icons.Outlined.Sort,
                                 tr(lang, "Sort by Real Delay"),
-                                tint = if (fastFirst) tint else Mist,
+                                tint = if (sortByPing) tint else Mist,
                             )
                         }
+                        val canManualStopAll = ui.testingAll && !launchSyncActive
                         IconButton(
                             onClick = {
-                                if (ui.testingAll) vm.stopTesting() else vm.measureAll(p.sources)
+                                if (canManualStopAll) vm.stopTesting() else vm.measureAll(p.sources)
                             },
+                            enabled = !launchSyncActive && !ui.busy,
                             modifier =
-                                if (ui.testingAll) {
+                                if (canManualStopAll) {
                                     Modifier.drawBehind {
                                         val inset = 6.dp.toPx()
                                         drawRoundRect(
@@ -793,9 +849,9 @@ fun Servers(
                                 } else Modifier,
                         ) {
                             Icon(
-                                if (ui.testingAll) Icons.Rounded.Stop else Icons.Outlined.Speed,
-                                tr(lang, if (ui.testingAll) "Stop" else "Real Delay"),
-                                tint = tint,
+                                if (canManualStopAll) Icons.Rounded.Stop else Icons.Outlined.Speed,
+                                tr(lang, if (canManualStopAll) "Stop" else "Real Delay"),
+                                tint = if (!launchSyncActive && !ui.busy) tint else palette.detail.copy(alpha = 0.45f),
                             )
                         }
                     }
@@ -806,6 +862,7 @@ fun Servers(
                                 dismiss()
                                 onImport(null)
                             },
+                            enabled = !ui.busy && !launchSyncActive,
                         )
                         DropdownMenuItem(
                             text = { Text(tr(lang, "Add manually")) },
@@ -813,6 +870,7 @@ fun Servers(
                                 dismiss()
                                 onEdit(null)
                             },
+                            enabled = !ui.busy && !launchSyncActive,
                         )
                         DropdownMenuItem(
                             text = { Text(tr(lang, "New subscription")) },
@@ -820,7 +878,7 @@ fun Servers(
                                 dismiss()
                                 choosingSubscription = true
                             },
-                            enabled = !ui.busy,
+                            enabled = !ui.busy && !launchSyncActive,
                         )
                         if (remote.isNotEmpty())
                             DropdownMenuItem(
@@ -829,11 +887,27 @@ fun Servers(
                                     dismiss()
                                     vm.refresh(remote)
                                 },
-                                enabled = !ui.busy,
+                                enabled = !ui.busy && !launchSyncActive,
                             )
                     }
                 }
-                if (allRunning && allProgress != null) {
+                if (launchUpdating) {
+                    if (ui.launchSync.totalSources <= 1 && p.policy.motion) {
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp).height(2.dp).clip(RoundedCornerShape(1.dp)),
+                            color = palette.progressFill,
+                            trackColor = palette.progressTrack,
+                        )
+                    } else {
+                        PingProgressBar(
+                            fraction = if (ui.launchSync.totalSources <= 1) 0.35f else ui.launchSync.updateFraction,
+                            motion = p.policy.motion,
+                            trackColor = palette.progressTrack,
+                            fillColor = palette.progressFill,
+                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp).clip(RoundedCornerShape(1.dp)),
+                        )
+                    }
+                } else if (allRunning && allProgress != null) {
                     PingProgressBar(
                         fraction = allProgress.fraction,
                         motion = p.policy.motion,
@@ -889,6 +963,7 @@ fun Servers(
                     motion = p.policy.motion,
                     hasUrl = s.url.isNotEmpty(),
                     busy = ui.busy,
+                    launchSyncActive = launchSyncActive,
                     palette = palette,
                     persianBoldFont = persianBoldFont,
                     emojiFlagFont = emojiFlagFont,
@@ -898,7 +973,7 @@ fun Servers(
                         collapsed = ArrayList(if (open) collapsed - s.id else collapsed + s.id)
                     },
                     onTest = {
-                        if (sourceTesting) vm.stopTesting() else vm.measureSource(s)
+                        if (sourceTesting && !launchSyncActive) vm.stopTesting() else vm.measureSource(s)
                     },
                     onRefresh = { vm.refresh(listOf(s)) },
                     refreshLabel = tr(lang, "Refresh ") + s.name,
@@ -910,7 +985,7 @@ fun Servers(
                                 dismiss()
                                 onImport(s.id)
                             },
-                            enabled = !ui.busy,
+                            enabled = !ui.busy && !launchSyncActive,
                         )
                     DropdownMenuItem(
                         text = { Text(tr(lang, if (s.manual) "Edit server" else "Edit subscription")) },
@@ -918,7 +993,7 @@ fun Servers(
                             dismiss()
                             if (s.manual) onEdit(s) else editing = s
                         },
-                        enabled = !ui.busy,
+                        enabled = !ui.busy && !launchSyncActive,
                     )
                     if (s.url.isNotEmpty())
                         DropdownMenuItem(
@@ -934,7 +1009,7 @@ fun Servers(
                             dismiss()
                             deleting = s
                         },
-                        enabled = !ui.busy,
+                        enabled = !ui.busy && !launchSyncActive,
                     )
                 }
             }
@@ -972,6 +1047,7 @@ fun Servers(
                         showDivider = showDivider,
                         delay = ui.ping[pingKey(s.id, node.id)],
                         busy = ui.busy,
+                        launchSyncActive = launchSyncActive,
                         motion = p.policy.motion,
                         palette = palette,
                         persianBoldFont = persianBoldFont,
@@ -1703,6 +1779,7 @@ private fun SubscriptionHeader(
     motion: Boolean,
     hasUrl: Boolean,
     busy: Boolean,
+    launchSyncActive: Boolean = false,
     palette: ServerListPalette,
     persianBoldFont: FontFamily?,
     emojiFlagFont: FontFamily?,
@@ -1716,6 +1793,7 @@ private fun SubscriptionHeader(
 ) {
     val lang = LocalLang.current
     val layoutDirection = LocalLayoutDirection.current
+    val canManualStop = sourceTesting && !launchSyncActive
     val isBatchRunning = pingProgress?.status == PingBatchStatus.RUNNING
     val shape =
         if (hasBody) RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
@@ -1821,7 +1899,7 @@ private fun SubscriptionHeader(
                                     endY = pillTop + pillH,
                                 )
                             val pillPath =
-                                if (sourceTesting && canTest) {
+                                if (canManualStop && canTest) {
                                     Path().apply {
                                         addRoundRect(
                                             androidx.compose.ui.geometry.RoundRect(
@@ -1893,11 +1971,15 @@ private fun SubscriptionHeader(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         if (canTest) {
-                            IconButton(onClick = onTest, modifier = Modifier.size(48.dp)) {
+                            IconButton(
+                                onClick = onTest,
+                                enabled = !launchSyncActive && !busy,
+                                modifier = Modifier.size(48.dp),
+                            ) {
                                 Icon(
-                                    if (sourceTesting) Icons.Rounded.Stop else Icons.Outlined.Speed,
-                                    tr(lang, if (sourceTesting) "Stop" else "Real Delay"),
-                                    tint = tint,
+                                    if (canManualStop) Icons.Rounded.Stop else Icons.Outlined.Speed,
+                                    tr(lang, if (canManualStop) "Stop" else "Real Delay"),
+                                    tint = if (!launchSyncActive && !busy) tint else palette.detail.copy(alpha = 0.45f),
                                     modifier = Modifier.size(19.dp),
                                 )
                             }
@@ -1905,13 +1987,13 @@ private fun SubscriptionHeader(
                         if (hasUrl) {
                             IconButton(
                                 onClick = onRefresh,
-                                enabled = !busy,
+                                enabled = !busy && !launchSyncActive,
                                 modifier = Modifier.size(48.dp),
                             ) {
                                 Icon(
                                     Icons.Outlined.Refresh,
                                     refreshLabel,
-                                    tint = if (!busy) tint else palette.detail.copy(alpha = 0.45f),
+                                    tint = if (!busy && !launchSyncActive) tint else palette.detail.copy(alpha = 0.45f),
                                     modifier = Modifier.size(19.dp),
                                 )
                             }
@@ -1971,6 +2053,7 @@ private fun ServerRow(
     showDivider: Boolean,
     delay: Delay?,
     busy: Boolean,
+    launchSyncActive: Boolean = false,
     motion: Boolean,
     palette: ServerListPalette,
     persianBoldFont: FontFamily?,
@@ -2224,7 +2307,7 @@ private fun ServerRow(
                             menuOpen = false
                             onEdit()
                         },
-                        enabled = !busy,
+                        enabled = !busy && !launchSyncActive,
                     )
                     if (canTest)
                         DropdownMenuItem(
@@ -2233,7 +2316,7 @@ private fun ServerRow(
                                 menuOpen = false
                                 onTest()
                             },
-                            enabled = delay?.busy != true,
+                            enabled = !busy && !launchSyncActive && delay?.busy != true,
                         )
                 }
             }

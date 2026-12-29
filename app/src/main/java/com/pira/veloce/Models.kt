@@ -266,6 +266,8 @@ data class Policy(
     val lanBind: String = "all",
     val autoRecoverRevoke: Boolean = true,
     val serverLock: Boolean = true,
+    val autoUpdateAndPing: Boolean = true,
+    val sortByPing: Boolean = true,
 ) {
     fun json() =
         JSONObject()
@@ -314,6 +316,8 @@ data class Policy(
             .put("LANBind", lanBind)
             .put("AutoRecoverRevoke", autoRecoverRevoke)
             .put("ServerLock", serverLock)
+            .put("AutoUpdateAndPing", autoUpdateAndPing)
+            .put("SortByPing", sortByPing)
 
     /**
      * True when [other] would build the same running tunnel, so a
@@ -481,6 +485,8 @@ data class Policy(
                     .takeIf { it in setOf("lan", "all") } ?: "all",
                 j.optBoolean("AutoRecoverRevoke", true),
                 j.optBoolean("ServerLock", true),
+                j.optBoolean("AutoUpdateAndPing", true),
+                j.optBoolean("SortByPing", true),
             )
         }
     }

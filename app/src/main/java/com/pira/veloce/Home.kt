@@ -694,8 +694,9 @@ fun Home(
     onSettings: () -> Unit = {},
     onLogs: () -> Unit = {},
     onToggleServerLock: (Boolean) -> Unit = {},
-    killSwitchOn: Boolean? = false,
-    onKillSwitch: () -> Unit = {},
+    autoUpdateAndPing: Boolean = true,
+    onToggleAutoUpdateAndPing: (Boolean) -> Unit = {},
+    launchSync: LaunchSyncPhase = LaunchSyncPhase.IDLE,
     isScrolling: () -> Boolean = { false },
 ) {
     val lang = LocalLang.current
@@ -729,14 +730,20 @@ fun Home(
             Phase.STOPPING -> "Disconnecting"
             else -> "Disconnected"
         }
+    val launchSyncActive = launchSync != LaunchSyncPhase.IDLE
     val action =
         when (phase) {
             Phase.ON -> "Tap to disconnect"
             Phase.STARTING -> "Tap to cancel"
             Phase.STOPPING -> "Closing tunnel"
             Phase.OFF ->
-                if (node != null) "Tap to connect"
-                else if (p.nodes.isEmpty()) "Import a server to begin" else "Choose a server"
+                when (launchSync) {
+                    LaunchSyncPhase.UPDATING -> "Updating servers…"
+                    LaunchSyncPhase.PINGING -> "Checking server speeds…"
+                    LaunchSyncPhase.IDLE ->
+                        if (node != null) "Tap to connect"
+                        else if (p.nodes.isEmpty()) "Import a server to begin" else "Choose a server"
+                }
         }
     val accent = tint
     val isDark = darkTheme
@@ -777,7 +784,7 @@ fun Home(
                         ) {
                             HomeTopBar(
                                 lang = lang,
-                                busy = busy,
+                                busy = busy || launchSyncActive,
                                 palette = headerPalette,
                                 onQuickImport = onQuickImport,
                                 onQrImport = onQrImport,
@@ -797,8 +804,8 @@ fun Home(
                                 toggleEnabled = !busy,
                                 lockPalette = lockPalette,
                                 onToggleServerLock = onToggleServerLock,
-                                killSwitchOn = killSwitchOn,
-                                onKillSwitch = onKillSwitch,
+                                autoUpdateAndPing = autoUpdateAndPing,
+                                onToggleAutoUpdateAndPing = onToggleAutoUpdateAndPing,
                             )
                             ConnectionClock(duration)
                             Box(
@@ -817,7 +824,7 @@ fun Home(
                                     Modifier.size(HomeDialMetrics.FACE_DIAMETER_DP.dp)
                                         .clip(CircleShape)
                                         .clickable(
-                                            enabled = !busy && phase != Phase.STOPPING,
+                                            enabled = !busy && !(phase == Phase.OFF && launchSyncActive) && phase != Phase.STOPPING,
                                             onClickLabel = tr(lang, action),
                                             role = Role.Button,
                                             onClick = onPower,
@@ -856,13 +863,42 @@ fun Home(
                          * text. The power button itself still
                          * disconnects, with the same accessibility label.
                          */
-                        if (!showPing)
-                            Text(
-                                tr(lang, action),
-                                color = if (active) accent else Ice,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Medium,
-                            )
+                        if (!showPing) {
+                            if (phase == Phase.OFF && launchSyncActive) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                ) {
+                                    if (motion) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(12.dp),
+                                            strokeWidth = 1.8.dp,
+                                            color = accent,
+                                        )
+                                    } else {
+                                        Icon(
+                                            Icons.Outlined.Sync,
+                                            contentDescription = null,
+                                            tint = accent,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                    }
+                                    Text(
+                                        tr(lang, action),
+                                        color = accent,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                }
+                            } else {
+                                Text(
+                                    tr(lang, action),
+                                    color = if (active) accent else Ice,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                        }
                         if (showPing) {
                             val label =
                                 ping?.label?.let { trMessage(lang, it) }
@@ -940,8 +976,8 @@ private fun HomeStatusBar(
     toggleEnabled: Boolean,
     lockPalette: HomeServerLockPalette,
     onToggleServerLock: (Boolean) -> Unit,
-    killSwitchOn: Boolean?,
-    onKillSwitch: () -> Unit,
+    autoUpdateAndPing: Boolean,
+    onToggleAutoUpdateAndPing: (Boolean) -> Unit,
 ) {
     Layout(
         modifier = Modifier.fillMaxWidth(),
@@ -976,13 +1012,13 @@ private fun HomeStatusBar(
                     onToggle = onToggleServerLock,
                 )
                 HomeStatusToggle(
-                    label = tr(lang, "Kill switch"),
-                    icon = if (killSwitchOn == true) Icons.Outlined.GppGood else Icons.Outlined.Shield,
-                    checked = killSwitchOn,
-                    enabled = true,
+                    label = tr(lang, "Auto update & ping"),
+                    icon = if (autoUpdateAndPing) Icons.Outlined.Sync else Icons.Outlined.SyncDisabled,
+                    checked = autoUpdateAndPing,
+                    enabled = toggleEnabled,
                     lang = lang,
                     palette = lockPalette,
-                    onToggle = { onKillSwitch() },
+                    onToggle = onToggleAutoUpdateAndPing,
                 )
             }
         },
@@ -1871,7 +1907,8 @@ private fun HomePreviewHost(
     isDark: Boolean,
     session: Session = Session(),
     serverLock: Boolean = true,
-    killSwitchOn: Boolean = false,
+    autoUpdateAndPing: Boolean = true,
+    launchSync: LaunchSyncPhase = LaunchSyncPhase.IDLE,
 ) {
     val accent = if (isDark) swatches[DEFAULT_ACCENT] else lightAccents[DEFAULT_ACCENT]
     val bg = if (isDark) Color(0xff080a14) else Color(0xfff4f6fb)
@@ -1890,12 +1927,13 @@ private fun HomePreviewHost(
         CompositionLocalProvider(LocalContentColor provides fg) {
             Box(Modifier.fillMaxWidth().background(Brush.verticalGradient(grad))) {
                 Home(
-                    Profile(policy = Policy(motion = false, serverLock = serverLock)),
+                    Profile(policy = Policy(motion = false, serverLock = serverLock, autoUpdateAndPing = autoUpdateAndPing)),
                     session,
                     false,
                     {},
                     {},
-                    killSwitchOn = killSwitchOn,
+                    autoUpdateAndPing = autoUpdateAndPing,
+                    launchSync = launchSync,
                 )
             }
         }
@@ -1911,7 +1949,7 @@ private fun HomePreview() {
 @Preview(name = "393dp Light Lock Off", showBackground = true, backgroundColor = 0xfff4f6fb, widthDp = 393, heightDp = 360)
 @Composable
 private fun HomePreviewLockOff() {
-    HomePreviewHost(isDark = false, serverLock = false)
+    HomePreviewHost(isDark = false, serverLock = false, autoUpdateAndPing = false)
 }
 
 @Preview(name = "393dp Light Disconnect Note", showBackground = true, backgroundColor = 0xfff4f6fb, widthDp = 393, heightDp = 400)
@@ -1927,7 +1965,7 @@ private fun HomePreviewDisconnectMessage() {
 @Preview(name = "393dp Light Connected", showBackground = true, backgroundColor = 0xfff4f6fb, widthDp = 393, heightDp = 360)
 @Composable
 private fun HomePreviewConnected() {
-    HomePreviewHost(isDark = false, session = Session(phase = Phase.ON), killSwitchOn = true)
+    HomePreviewHost(isDark = false, session = Session(phase = Phase.ON), autoUpdateAndPing = true)
 }
 
 @Preview(name = "393dp Dark", showBackground = true, backgroundColor = 0xff080a14, widthDp = 393, heightDp = 360)
@@ -1942,6 +1980,7 @@ private fun HomePreviewDarkLockOff() {
     HomePreviewHost(
         isDark = true,
         serverLock = false,
+        autoUpdateAndPing = false,
         session = Session(disconnectNote = "Switched to France (Germany unavailable)."),
     )
 }
@@ -1952,14 +1991,14 @@ private fun HomePreviewBreakpoint350() {
     HomePreviewHost(
         isDark = false,
         session = Session(phase = Phase.STARTING, disconnectNote = "Stabilizing connection…"),
-        killSwitchOn = true,
+        autoUpdateAndPing = true,
     )
 }
 
 @Preview(name = "320dp Light", showBackground = true, backgroundColor = 0xfff4f6fb, widthDp = 320, heightDp = 390)
 @Composable
 private fun HomePreviewCompact() {
-    HomePreviewHost(isDark = false)
+    HomePreviewHost(isDark = false, launchSync = LaunchSyncPhase.UPDATING)
 }
 
 @Preview(name = "320dp Light 1.35x", showBackground = true, backgroundColor = 0xfff4f6fb, widthDp = 320, heightDp = 440, fontScale = 1.35f)
@@ -1980,7 +2019,7 @@ private fun HomePreviewCompactDarkLargeFont() {
     HomePreviewHost(
         isDark = true,
         serverLock = true,
-        killSwitchOn = true,
+        autoUpdateAndPing = true,
         session = Session(problem = "Locked server \"Germany\" was deleted or is unavailable. VPN disconnected."),
     )
 }
