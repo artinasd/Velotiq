@@ -42,4 +42,64 @@ class ServerListStyleTest {
         assertEquals(ServerTextRunKind.PERSIAN_ARABIC, runs.first().kind)
         assertEquals(text, text.substring(runs.first().start, runs.first().end))
     }
+
+    @Test
+    fun findSeparatorIndicesFindsMiddleDotsAndReturnsEmptyWhenAbsent() {
+        assertTrue(findSeparatorIndices("VLESS").isEmpty())
+        assertEquals(listOf(6), findSeparatorIndices("VLESS · 443"))
+        assertEquals(listOf(6, 12), findSeparatorIndices("VLESS · 443 · Plain"))
+    }
+
+    @Test
+    fun serverListLabelsPrecomputesNameRunsSeparatorIndicesAndSourceRuns() {
+        val persianNode = Node(
+            id = "n1",
+            name = "اشتراک ویژه 🏅",
+            kind = "vless",
+            server = "example.com",
+            port = 80,
+            outbound = """{"_out":{"tag":"n1","type":"vless"}}""",
+        )
+        val flagNode = Node(
+            id = "n2",
+            name = "🇩🇪 Germany",
+            kind = "vless",
+            server = "de.example.com",
+            port = 443,
+            outbound = """{"_out":{"tag":"n2","type":"vless","tls":{"enabled":true}}}""",
+        )
+        val latinNode = Node(
+            id = "n3",
+            name = "CDN - Frankfurt",
+            kind = "trojan",
+            server = "fr.example.com",
+            port = 443,
+            outbound = """{"_out":{"tag":"n3","type":"trojan","tls":{"enabled":true}}}""",
+        )
+        val source = Source(
+            id = "s1",
+            name = "🇩🇪 ArtiqVPN",
+            url = "https://example.com/sub",
+            updated = 1L,
+            nodes = listOf(persianNode, flagNode, latinNode),
+        )
+        val labels = ServerListLabels.from(Profile(sources = listOf(source)))
+
+        assertEquals(listOf(ServerTextRunKind.FLAG), labels.sourceNameRuns["s1"]?.map { it.kind })
+        assertEquals(
+            listOf(ServerTextRunKind.PERSIAN_ARABIC),
+            labels.rows.getValue(persianNode).nameRuns.map { it.kind },
+        )
+        assertEquals(
+            listOf(ServerTextRunKind.FLAG),
+            labels.rows.getValue(flagNode).nameRuns.map { it.kind },
+        )
+        assertTrue(labels.rows.getValue(latinNode).nameRuns.isEmpty())
+        assertEquals(
+            findSeparatorIndices(labels.rows.getValue(persianNode).detail),
+            labels.rows.getValue(persianNode).detailSeparators,
+        )
+        assertTrue(labels.rows.getValue(persianNode).detailSeparators.size >= 2)
+        assertEquals(1, labels.rows.getValue(flagNode).detailSeparators.size)
+    }
 }

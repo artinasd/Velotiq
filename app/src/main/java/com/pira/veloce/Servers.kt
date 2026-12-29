@@ -51,6 +51,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
@@ -59,6 +60,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -692,6 +694,23 @@ fun Servers(
     val contextForFonts = LocalContext.current
     val persianBoldFont = remember(contextForFonts) { serverListVazirmatnBold(contextForFonts) }
     val emojiFlagFont = remember(contextForFonts) { serverListFlagFont(contextForFonts) }
+    val baseTextStyle = LocalTextStyle.current
+    val tnumStyle = remember(baseTextStyle) { baseTextStyle.copy(fontFeatureSettings = "tnum") }
+    val textCache =
+        remember(labels, persianBoldFont, emojiFlagFont, palette.separator) {
+            ServerTextStyleCache(persianBoldFont, emojiFlagFont, palette.separator)
+        }
+    val sourceAges =
+        remember(p.sources) {
+            val now = System.currentTimeMillis()
+            p.sources.associate { s ->
+                s.id to DateUtils.getRelativeTimeSpanString(
+                    s.updated,
+                    now,
+                    DateUtils.MINUTE_IN_MILLIS,
+                ).toString()
+            }
+        }
     val sortedNodes = if (fastFirst) remember(p.sources, ui.ping, collapsed) {
         p.sources.filter { it.id !in collapsed }.associate { source ->
             source.id to source.nodes.sortedBy { ui.ping[pingKey(source.id, it.id)]?.median ?: Int.MAX_VALUE }
@@ -732,7 +751,7 @@ fun Servers(
                                 fontWeight = if (allRunning) FontWeight.SemiBold else FontWeight.Normal,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+                                style = tnumStyle,
                             )
                         } else {
                             Text(
@@ -854,18 +873,13 @@ fun Servers(
                     s.url.startsWith("http:") -> "HTTP"
                     else -> null
                 }
-                val age = remember(s.updated) {
-                    DateUtils.getRelativeTimeSpanString(
-                        s.updated,
-                        System.currentTimeMillis(),
-                        DateUtils.MINUTE_IN_MILLIS,
-                    )
-                }
+                val age = sourceAges[s.id].orEmpty()
                 val countAndAge = s.nodes.size.toString() + tr(lang, " servers · ") + age
                 val meta = if (type != null) tr(lang, type) + " · " + countAndAge else countAndAge
                 val sourceTesting = s.id in ui.testingSources
                 SubscriptionHeader(
                     title = labels.sourceNames.getValue(s.id),
+                    titleRuns = labels.sourceNameRuns[s.id].orEmpty(),
                     meta = meta,
                     expanded = expanded,
                     hasBody = hasBody,
@@ -878,6 +892,8 @@ fun Servers(
                     palette = palette,
                     persianBoldFont = persianBoldFont,
                     emojiFlagFont = emojiFlagFont,
+                    textCache = textCache,
+                    tnumStyle = tnumStyle,
                     onToggle = { open ->
                         collapsed = ArrayList(if (open) collapsed - s.id else collapsed + s.id)
                     },
@@ -939,7 +955,9 @@ fun Servers(
                 itemsIndexed(
                     displayedNodes,
                     key = { _, node -> "node:${s.id}:${node.id}" },
-                    contentType = { _, _ -> "server" },
+                    contentType = { index, _ ->
+                        if (index == displayedNodes.lastIndex) "server_last" else "server"
+                    },
                 ) { index, node ->
                     val isSelected = p.isSelectedRow(s.id, node.id)
                     val last = index == displayedNodes.lastIndex
@@ -958,6 +976,8 @@ fun Servers(
                         palette = palette,
                         persianBoldFont = persianBoldFont,
                         emojiFlagFont = emojiFlagFont,
+                        textCache = textCache,
+                        tnumStyle = tnumStyle,
                         onSelect = { vm.select(s.id, node.id, onChosen) },
                         onEdit = { onEditNode(s, node) },
                         onTest = { vm.measureNode(s.id, node) },
@@ -1255,14 +1275,41 @@ internal fun findServerTextRuns(text: String): List<ServerTextRun> {
     return runs
 }
 
+@Stable
+private class ServerTextStyleCache(
+    private val persianBoldFont: FontFamily?,
+    private val emojiFlagFont: FontFamily?,
+    private val separatorColor: Color,
+) {
+    private val titles = HashMap<String, AnnotatedString>()
+    private val metas = HashMap<String, AnnotatedString>()
+
+    fun title(text: String, runs: List<ServerTextRun>): AnnotatedString =
+        titles.getOrPut(text) {
+            buildStyledServerTitle(text, runs, persianBoldFont, emojiFlagFont)
+        }
+
+    fun meta(text: String, separatorIndices: List<Int>): AnnotatedString =
+        metas.getOrPut(text) {
+            buildStyledMeta(text, separatorIndices, separatorColor)
+        }
+}
+
 private fun buildStyledServerTitle(
     text: String,
+    persianBoldFont: FontFamily?,
+    emojiFlagFont: FontFamily?,
+): AnnotatedString = buildStyledServerTitle(text, findServerTextRuns(text), persianBoldFont, emojiFlagFont)
+
+private fun buildStyledServerTitle(
+    text: String,
+    runs: List<ServerTextRun>,
     persianBoldFont: FontFamily?,
     emojiFlagFont: FontFamily?,
 ): AnnotatedString = buildAnnotatedString {
     append(text)
     if (persianBoldFont == null && emojiFlagFont == null) return@buildAnnotatedString
-    for (run in findServerTextRuns(text)) {
+    for (run in runs) {
         when (run.kind) {
             ServerTextRunKind.PERSIAN_ARABIC ->
                 if (persianBoldFont != null)
@@ -1287,12 +1334,17 @@ private fun buildStyledServerTitle(
 }
 
 private fun buildStyledMeta(text: String, separatorColor: Color): AnnotatedString =
+    buildStyledMeta(text, findSeparatorIndices(text), separatorColor)
+
+private fun buildStyledMeta(
+    text: String,
+    separatorIndices: List<Int>,
+    separatorColor: Color,
+): AnnotatedString =
     buildAnnotatedString {
         append(text)
-        var idx = text.indexOf('·')
-        while (idx >= 0) {
+        for (idx in separatorIndices) {
             addStyle(SpanStyle(color = separatorColor), idx, idx + 1)
-            idx = text.indexOf('·', idx + 1)
         }
     }
 
@@ -1310,7 +1362,7 @@ private fun PingActivityRing(
     arcColor: Color,
     modifier: Modifier = Modifier,
 ) {
-    val rotation =
+    val rotationState: State<Float>? =
         if (motion) {
             val transition = rememberInfiniteTransition(label = "pingPendingRing")
             transition.animateFloat(
@@ -1322,33 +1374,44 @@ private fun PingActivityRing(
                         repeatMode = RepeatMode.Restart,
                     ),
                 label = "pingPendingRotation",
-            ).value
+            )
         } else {
-            0f
+            null
         }
-    Canvas(modifier.size(9.dp)) {
-        val strokePx = 1.5.dp.toPx()
-        val inset = strokePx / 2f
-        val diameter = (size.minDimension - strokePx).coerceAtLeast(0f)
-        drawArc(
-            color = trackColor,
-            startAngle = 0f,
-            sweepAngle = 360f,
-            useCenter = false,
-            topLeft = Offset(inset, inset),
-            size = Size(diameter, diameter),
-            style = Stroke(width = strokePx),
-        )
-        drawArc(
-            color = arcColor,
-            startAngle = -90f + rotation,
-            sweepAngle = 180f,
-            useCenter = false,
-            topLeft = Offset(inset, inset),
-            size = Size(diameter, diameter),
-            style = Stroke(width = strokePx, cap = StrokeCap.Round),
-        )
-    }
+    Spacer(
+        modifier
+            .size(9.dp)
+            .graphicsLayer { rotationZ = rotationState?.value ?: 0f }
+            .drawWithCache {
+                val strokePx = 1.5.dp.toPx()
+                val inset = strokePx / 2f
+                val diameter = (size.minDimension - strokePx).coerceAtLeast(0f)
+                val topLeft = Offset(inset, inset)
+                val arcSize = Size(diameter, diameter)
+                val trackStroke = Stroke(width = strokePx)
+                val arcStroke = Stroke(width = strokePx, cap = StrokeCap.Round)
+                onDrawBehind {
+                    drawArc(
+                        color = trackColor,
+                        startAngle = 0f,
+                        sweepAngle = 360f,
+                        useCenter = false,
+                        topLeft = topLeft,
+                        size = arcSize,
+                        style = trackStroke,
+                    )
+                    drawArc(
+                        color = arcColor,
+                        startAngle = -90f,
+                        sweepAngle = 180f,
+                        useCenter = false,
+                        topLeft = topLeft,
+                        size = arcSize,
+                        style = arcStroke,
+                    )
+                }
+            }
+    )
 }
 
 @Composable
@@ -1551,6 +1614,7 @@ private fun Modifier.subscriptionCardBorder(
     outline: Color,
     radius: Dp = 18.dp,
     bottomDivider: Color? = null,
+    bottomDividerInset: Dp = 0.dp,
 ): Modifier = drawWithCache {
     val strokePx = 1.dp.toPx()
     val half = strokePx / 2f
@@ -1559,6 +1623,7 @@ private fun Modifier.subscriptionCardBorder(
     val h = size.height
     val stroke = Stroke(width = strokePx, cap = StrokeCap.Butt)
     val cr = (r - half).coerceAtLeast(0f)
+    val insetPx = bottomDividerInset.toPx()
     val cachedPath =
         when (part) {
             CardBorderPart.TOP ->
@@ -1609,6 +1674,14 @@ private fun Modifier.subscriptionCardBorder(
             CardBorderPart.MIDDLE -> {
                 drawLine(outline, Offset(half, 0f), Offset(half, h), strokeWidth = strokePx)
                 drawLine(outline, Offset(w - half, 0f), Offset(w - half, h), strokeWidth = strokePx)
+                if (bottomDivider != null) {
+                    drawLine(
+                        color = bottomDivider,
+                        start = Offset(insetPx, h - half),
+                        end = Offset(w - insetPx, h - half),
+                        strokeWidth = strokePx,
+                    )
+                }
             }
             CardBorderPart.BOTTOM -> {
                 if (cachedPath != null) drawPath(cachedPath, outline, style = stroke)
@@ -1620,6 +1693,7 @@ private fun Modifier.subscriptionCardBorder(
 @Composable
 private fun SubscriptionHeader(
     title: String,
+    titleRuns: List<ServerTextRun> = remember(title) { findServerTextRuns(title) },
     meta: String,
     expanded: Boolean,
     hasBody: Boolean,
@@ -1632,6 +1706,8 @@ private fun SubscriptionHeader(
     palette: ServerListPalette,
     persianBoldFont: FontFamily?,
     emojiFlagFont: FontFamily?,
+    textCache: ServerTextStyleCache? = null,
+    tnumStyle: TextStyle = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
     onToggle: (Boolean) -> Unit,
     onTest: () -> Unit,
     onRefresh: () -> Unit,
@@ -1644,9 +1720,14 @@ private fun SubscriptionHeader(
     val shape =
         if (hasBody) RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
         else RoundedCornerShape(18.dp)
-    val styledTitle = remember(title, persianBoldFont, emojiFlagFont) {
-        buildStyledServerTitle(title, persianBoldFont, emojiFlagFont)
-    }
+    val useStyledTitle = titleRuns.isNotEmpty() && (persianBoldFont != null || emojiFlagFont != null)
+    val styledTitle =
+        if (useStyledTitle) {
+            textCache?.title(title, titleRuns)
+                ?: remember(title, titleRuns, persianBoldFont, emojiFlagFont) {
+                    buildStyledServerTitle(title, titleRuns, persianBoldFont, emojiFlagFont)
+                }
+        } else null
     val subtitleText = pingProgress?.let(::formatPingBatchSubtitle) ?: meta
     val styledMeta = remember(subtitleText, isBatchRunning, palette.separator) {
         if (isBatchRunning) AnnotatedString(subtitleText)
@@ -1688,13 +1769,23 @@ private fun SubscriptionHeader(
                     modifier = Modifier.size(18.dp),
                 )
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        styledTitle,
-                        fontSize = 15.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        lineHeight = 20.sp,
-                        color = Ice,
-                    )
+                    if (styledTitle != null) {
+                        Text(
+                            styledTitle,
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            lineHeight = 20.sp,
+                            color = Ice,
+                        )
+                    } else {
+                        Text(
+                            title,
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            lineHeight = 20.sp,
+                            color = Ice,
+                        )
+                    }
                     Text(
                         styledMeta,
                         fontSize = 11.5.sp,
@@ -1703,7 +1794,7 @@ private fun SubscriptionHeader(
                         color = if (isBatchRunning) palette.testingText else palette.detail,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+                        style = tnumStyle,
                     )
                 }
             }
@@ -1884,6 +1975,8 @@ private fun ServerRow(
     palette: ServerListPalette,
     persianBoldFont: FontFamily?,
     emojiFlagFont: FontFamily?,
+    textCache: ServerTextStyleCache? = null,
+    tnumStyle: TextStyle = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
     onSelect: () -> Unit,
     onEdit: () -> Unit,
     onTest: () -> Unit,
@@ -1893,12 +1986,21 @@ private fun ServerRow(
     val canTest = label.canTest
     val ping = if (canTest) delay?.median?.takeIf { it >= 0 } else null
     var menuOpen by remember { mutableStateOf(false) }
-    val styledName = remember(label.name, persianBoldFont, emojiFlagFont) {
-        buildStyledServerTitle(label.name, persianBoldFont, emojiFlagFont)
-    }
-    val styledDetail = remember(label.detail, palette.separator) {
-        buildStyledMeta(label.detail, palette.separator)
-    }
+    val useStyledName = label.nameRuns.isNotEmpty() && (persianBoldFont != null || emojiFlagFont != null)
+    val styledName =
+        if (useStyledName) {
+            textCache?.title(label.name, label.nameRuns)
+                ?: remember(label.name, label.nameRuns, persianBoldFont, emojiFlagFont) {
+                    buildStyledServerTitle(label.name, label.nameRuns, persianBoldFont, emojiFlagFont)
+                }
+        } else null
+    val styledDetail =
+        if (label.detailSeparators.isNotEmpty()) {
+            textCache?.meta(label.detail, label.detailSeparators)
+                ?: remember(label.detail, label.detailSeparators, palette.separator) {
+                    buildStyledMeta(label.detail, label.detailSeparators, palette.separator)
+                }
+        } else null
     val inset = Modifier.fillMaxWidth().padding(horizontal = 14.dp)
     val edge =
         if (last) inset.clip(RoundedCornerShape(bottomStart = 18.dp, bottomEnd = 18.dp))
@@ -1907,10 +2009,13 @@ private fun ServerRow(
         edge.background(Panel).subscriptionCardBorder(
             part = if (last) CardBorderPart.BOTTOM else CardBorderPart.MIDDLE,
             outline = palette.cardOutline,
+            bottomDivider = if (!last && showDivider) palette.rowDivider else null,
+            bottomDividerInset = 12.dp,
         )
     ) {
         Box(
             Modifier.fillMaxWidth()
+                .padding(bottom = if (!last) 1.dp else 0.dp)
                 .then(
                     if (isSelected) {
                         Modifier.drawWithCache {
@@ -1974,20 +2079,40 @@ private fun ServerRow(
                     Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    Text(
-                        styledName,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        lineHeight = 19.sp,
-                        color = if (isSelected) palette.selectedLabel else Ice,
-                    )
-                    Text(
-                        styledDetail,
-                        fontSize = 11.5.sp,
-                        lineHeight = 15.sp,
-                        color = palette.detail,
-                        style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
-                    )
+                    if (styledName != null) {
+                        Text(
+                            styledName,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            lineHeight = 19.sp,
+                            color = if (isSelected) palette.selectedLabel else Ice,
+                        )
+                    } else {
+                        Text(
+                            label.name,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            lineHeight = 19.sp,
+                            color = if (isSelected) palette.selectedLabel else Ice,
+                        )
+                    }
+                    if (styledDetail != null) {
+                        Text(
+                            styledDetail,
+                            fontSize = 11.5.sp,
+                            lineHeight = 15.sp,
+                            color = palette.detail,
+                            style = tnumStyle,
+                        )
+                    } else {
+                        Text(
+                            label.detail,
+                            fontSize = 11.5.sp,
+                            lineHeight = 15.sp,
+                            color = palette.detail,
+                            style = tnumStyle,
+                        )
+                    }
                 }
                 val isBusy = canTest && delay?.busy == true
                 if (isBusy && delay.batch) {
@@ -2072,7 +2197,7 @@ private fun ServerRow(
                         lineHeight = 16.sp,
                         maxLines = 1,
                         softWrap = false,
-                        style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+                        style = tnumStyle,
                     )
                 } else if (isProvenUnavailablePing(canTest, delay)) {
                     Text(
@@ -2113,13 +2238,6 @@ private fun ServerRow(
                 }
             }
         }
-        if (!last)
-            Spacer(
-                Modifier.fillMaxWidth()
-                    .padding(horizontal = 12.dp)
-                    .height(1.dp)
-                    .drawBehind { if (showDivider) drawRect(palette.rowDivider) }
-            )
     }
 }
 

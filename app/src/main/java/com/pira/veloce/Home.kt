@@ -30,6 +30,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -332,7 +333,7 @@ private const val HERO_GLOW_BREATH_SEC = 5.4
 private const val HERO_WAVE_FORWARD_SEC = 7.2
 private const val HERO_WAVE_COUNTER_SEC = 9.4
 private const val HERO_FRAME_INTERVAL_NS = 14_000_000L
-private const val HERO_WAVE_SAMPLES = 28
+private const val HERO_WAVE_SAMPLES = 20
 
 internal fun Color.dimmed(factor: Float): Color = copy(alpha = alpha * factor)
 
@@ -427,6 +428,7 @@ private val heroBackdropCache = SingleEntryBitmapCache<HeroBackdropKey>()
 private val heroGlowCache = SingleEntryBitmapCache<HeroDialBitmapKey>()
 private val heroDialBaseCache = SingleEntryBitmapCache<HeroDialBitmapKey>()
 private val heroRingCache = SingleEntryBitmapCache<HeroDialBitmapKey>()
+private val heroBrandIconCache = SingleEntryBitmapCache<Int>()
 
 /**
  * Static hero backdrop: a deep indigo→violet mesh faded to transparent at the bottom.
@@ -539,7 +541,13 @@ fun Home(
     val node = p.current
     val phase = session.phase
     val active = phase == Phase.ON
-    val duration = remember(session) { mutableLongStateOf(0L) }
+    val duration =
+        remember(session) {
+            mutableLongStateOf(
+                if (active) ((SystemClock.elapsedRealtime() - session.started) / 1000L).coerceAtLeast(0L)
+                else 0L
+            )
+        }
     LaunchedEffect(session) {
         while (active) {
             duration.longValue = (SystemClock.elapsedRealtime() - session.started) / 1000L
@@ -997,12 +1005,30 @@ private fun HomeBrandLockup(palette: HomeHeaderPalette, lang: String, onLogs: ()
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Image(
-                painter = painterResource(R.drawable.arq_icon),
-                contentDescription = null,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.size(width = 32.dp, height = 34.dp),
-            )
+            val res = LocalContext.current.resources
+            val iconBitmap =
+                remember(res.configuration.densityDpi) {
+                    runCatching {
+                        heroBrandIconCache.getOrCreate(res.configuration.densityDpi) {
+                            ImageBitmap.imageResource(res, R.drawable.arq_icon).also { it.prepareToDraw() }
+                        }
+                    }.getOrNull()
+                }
+            if (iconBitmap != null) {
+                Image(
+                    bitmap = iconBitmap,
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.size(width = 32.dp, height = 34.dp),
+                )
+            } else {
+                Image(
+                    painter = painterResource(R.drawable.arq_icon),
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.size(width = 32.dp, height = 34.dp),
+                )
+            }
             Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Text(
                     text = "Arq",
@@ -1199,7 +1225,7 @@ private fun HeroDial(
             }
         }
     }
-    Box(modifier, contentAlignment = Alignment.Center) {
+    Box(modifier.graphicsLayer(), contentAlignment = Alignment.Center) {
         HeroAmbientGlow(
             active = active,
             modifier =
@@ -1312,7 +1338,10 @@ private fun HeroWaves(active: Boolean, elapsedSec: () -> Double, modifier: Modif
             val uTable = FloatArray(sampleCount + 1) { it.toFloat() / sampleCount }
             val xTable = FloatArray(sampleCount + 1) { uTable[it] * w }
             val envTable = FloatArray(sampleCount + 1) { heroWaveEnvelope(uTable[it]) }
-            val paths = Array(HERO_WAVE_SPECS.size) { Path() }
+            val leadForward = Path()
+            val companionsForward = Path()
+            val leadCounter = Path()
+            val companionsCounter = Path()
 
             val forwardBrush =
                 if (active) {
@@ -1355,20 +1384,15 @@ private fun HeroWaves(active: Boolean, elapsedSec: () -> Double, modifier: Modif
                     )
                 }
 
-            val glowWideA = Stroke(8.dp.toPx(), cap = StrokeCap.Round)
-            val glowMidA = Stroke(3.8.dp.toPx(), cap = StrokeCap.Round)
-            val coreA = Stroke(1.6.dp.toPx(), cap = StrokeCap.Round)
-            val companionMidA = Stroke(1.05.dp.toPx(), cap = StrokeCap.Round)
-            val companionFineA = Stroke(0.8.dp.toPx(), cap = StrokeCap.Round)
+            val glowWideA = Stroke(7.dp.toPx(), cap = StrokeCap.Round)
+            val companionA = Stroke(0.95.dp.toPx(), cap = StrokeCap.Round)
+            val coreA = Stroke(1.65.dp.toPx(), cap = StrokeCap.Round)
 
-            val glowWideB = Stroke(7.5.dp.toPx(), cap = StrokeCap.Round)
-            val glowMidB = Stroke(3.4.dp.toPx(), cap = StrokeCap.Round)
-            val coreB = Stroke(1.45.dp.toPx(), cap = StrokeCap.Round)
-            val companionMidB = Stroke(1.0.dp.toPx(), cap = StrokeCap.Round)
-            val companionFineB = Stroke(0.75.dp.toPx(), cap = StrokeCap.Round)
+            val glowWideB = Stroke(6.5.dp.toPx(), cap = StrokeCap.Round)
+            val companionB = Stroke(0.95.dp.toPx(), cap = StrokeCap.Round)
+            val coreB = Stroke(1.5.dp.toPx(), cap = StrokeCap.Round)
 
-            fun buildSmoothStrand(path: Path, spec: HeroWaveRibbonSpec, t: Double) {
-                path.rewind()
+            fun appendSmoothStrand(path: Path, spec: HeroWaveRibbonSpec, t: Double) {
                 var prevX = xTable[0]
                 var prevY = evaluateHeroWaveYWithEnv(uTable[0], envTable[0], t, centerY, baseAmp, spec)
                 path.moveTo(prevX, prevY)
@@ -1394,22 +1418,27 @@ private fun HeroWaves(active: Boolean, elapsedSec: () -> Double, modifier: Modif
 
             onDrawBehind {
                 val t = elapsedSec()
-                for (index in HERO_WAVE_SPECS.indices) {
-                    buildSmoothStrand(paths[index], HERO_WAVE_SPECS[index], t)
-                }
-                // Counter-flowing ribbon (back layer): luminous aura + braided filaments + lead crest.
-                drawPath(paths[3], counterBrush, alpha = if (active) 0.20f else 0.14f, style = glowWideB)
-                drawPath(paths[3], counterBrush, alpha = if (active) 0.32f else 0.24f, style = glowMidB)
-                drawPath(paths[5], counterBrush, alpha = if (active) 0.36f else 0.30f, style = companionFineB)
-                drawPath(paths[4], counterBrush, alpha = if (active) 0.58f else 0.50f, style = companionMidB)
-                drawPath(paths[3], counterBrush, alpha = if (active) 0.92f else 0.82f, style = coreB)
+                leadForward.rewind()
+                appendSmoothStrand(leadForward, HERO_WAVE_SPECS[0], t)
+                companionsForward.rewind()
+                appendSmoothStrand(companionsForward, HERO_WAVE_SPECS[1], t)
+                appendSmoothStrand(companionsForward, HERO_WAVE_SPECS[2], t)
 
-                // Forward-flowing ribbon (front layer): luminous aura + braided filaments + lead crest.
-                drawPath(paths[0], forwardBrush, alpha = if (active) 0.22f else 0.16f, style = glowWideA)
-                drawPath(paths[0], forwardBrush, alpha = if (active) 0.36f else 0.28f, style = glowMidA)
-                drawPath(paths[2], forwardBrush, alpha = if (active) 0.40f else 0.34f, style = companionFineA)
-                drawPath(paths[1], forwardBrush, alpha = if (active) 0.64f else 0.56f, style = companionMidA)
-                drawPath(paths[0], forwardBrush, alpha = if (active) 0.96f else 0.90f, style = coreA)
+                leadCounter.rewind()
+                appendSmoothStrand(leadCounter, HERO_WAVE_SPECS[3], t)
+                companionsCounter.rewind()
+                appendSmoothStrand(companionsCounter, HERO_WAVE_SPECS[4], t)
+                appendSmoothStrand(companionsCounter, HERO_WAVE_SPECS[5], t)
+
+                // Counter-flowing ribbon (back layer): soft halo + braided filaments + lead crest.
+                drawPath(leadCounter, counterBrush, alpha = if (active) 0.24f else 0.18f, style = glowWideB)
+                drawPath(companionsCounter, counterBrush, alpha = if (active) 0.54f else 0.44f, style = companionB)
+                drawPath(leadCounter, counterBrush, alpha = if (active) 0.94f else 0.86f, style = coreB)
+
+                // Forward-flowing ribbon (front layer): soft halo + braided filaments + lead crest.
+                drawPath(leadForward, forwardBrush, alpha = if (active) 0.30f else 0.24f, style = glowWideA)
+                drawPath(companionsForward, forwardBrush, alpha = if (active) 0.58f else 0.48f, style = companionA)
+                drawPath(leadForward, forwardBrush, alpha = if (active) 0.96f else 0.92f, style = coreA)
             }
         }
     )

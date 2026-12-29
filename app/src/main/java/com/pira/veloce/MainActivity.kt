@@ -37,9 +37,15 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -49,11 +55,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -140,6 +149,90 @@ class MainActivity : ComponentActivity() {
         source.data = null
         vm.offerLink(value)
     }
+}
+
+private data class AppBackdropKey(
+    val widthPx: Int,
+    val heightPx: Int,
+    val isDark: Boolean,
+    val accentBits: ULong,
+)
+
+private object AppBackdropCache {
+    private var key: AppBackdropKey? = null
+    private var bitmap: ImageBitmap? = null
+
+    @Synchronized
+    fun getOrCreate(cacheKey: AppBackdropKey, create: () -> ImageBitmap): ImageBitmap {
+        if (key == cacheKey) bitmap?.let { return it }
+        val created = create()
+        key = cacheKey
+        bitmap = created
+        return created
+    }
+}
+
+/**
+ * Static app backdrop: vertical gradient plus both soft radial glows pre-rendered
+ * once into a compact GPU ImageBitmap so scrolling never runs 3 full-screen shaders.
+ */
+@Composable
+private fun AppBackdrop(isDark: Boolean, accent: Color, modifier: Modifier = Modifier) {
+    Spacer(
+        modifier.drawWithCache {
+            val w = size.width.roundToInt()
+            val h = size.height.roundToInt()
+            if (w <= 0 || h <= 0) return@drawWithCache onDrawBehind {}
+            val key = AppBackdropKey(w, h, isDark, accent.value)
+            val bmp = AppBackdropCache.getOrCreate(key) {
+                val scale = if (w > 320) 320f / w else 1f
+                val bw = (w * scale).roundToInt().coerceAtLeast(1)
+                val bh = (h * scale).roundToInt().coerceAtLeast(1)
+                val bitmap = ImageBitmap(bw, bh)
+                val canvas = androidx.compose.ui.graphics.Canvas(bitmap)
+                val drawSize = Size(bw.toFloat(), bh.toFloat())
+                val ink = if (isDark) Color(0xff080a14) else Color(0xfff4f6fb)
+                val violet = if (isDark) Color(0xffaa99ff) else Color(0xff5b4bd6)
+                CanvasDrawScope().draw(
+                    density = Density(density * scale, fontScale),
+                    layoutDirection = layoutDirection,
+                    canvas = canvas,
+                    size = drawSize,
+                ) {
+                    drawRect(
+                        Brush.verticalGradient(
+                            if (isDark) listOf(Color(0xff121830), ink, Color(0xff090b16))
+                            else listOf(Color(0xfff2f5fc), ink, Color(0xffe3eaf6))
+                        )
+                    )
+                    drawRect(
+                        Brush.radialGradient(
+                            listOf(accent.copy(if (isDark) .16f else .20f), accent.copy(0f)),
+                            center = Offset(0f, 0f),
+                            radius = 900f * scale,
+                        )
+                    )
+                    drawRect(
+                        Brush.radialGradient(
+                            listOf(violet.copy(if (isDark) .13f else .16f), violet.copy(0f)),
+                            center = Offset(1600f * scale, 2800f * scale),
+                            radius = 1000f * scale,
+                        )
+                    )
+                }
+                bitmap.prepareToDraw()
+                bitmap
+            }
+            val dstSize = IntSize(w, h)
+            onDrawBehind {
+                drawImage(
+                    image = bmp,
+                    dstSize = dstSize,
+                    filterQuality = FilterQuality.Medium,
+                )
+            }
+        }
+    )
 }
 
 /** App root: theme, language direction and tab navigation. */
@@ -488,40 +581,11 @@ fun Veloce(vm: VeloceModel) {
                     textAlign = TextAlign.Start,
                 ),
         ) {
-            Box(
-                Modifier.fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            if (darkTheme)
-                                listOf(Color(0xff121830), Ink, Color(0xff090b16))
-                            else listOf(Color(0xfff2f5fc), Ink, Color(0xffe3eaf6))
-                        )
-                    )
-            ) {
-                /*
-                 * Soft accent glows behind the content: the chosen
-                 * accent top-start, violet bottom-end. Static
-                 * gradients only, so they cost nothing per frame.
-                 */
-                Box(
-                    Modifier.fillMaxSize()
-                        .background(
-                            Brush.radialGradient(
-                                listOf(accent.copy(if (darkTheme) .16f else .20f), Color.Transparent),
-                                center = androidx.compose.ui.geometry.Offset(0f, 0f),
-                                radius = 900f,
-                            )
-                        )
-                )
-                Box(
-                    Modifier.fillMaxSize()
-                        .background(
-                            Brush.radialGradient(
-                                listOf(Violet.copy(if (darkTheme) .13f else .16f), Color.Transparent),
-                                center = androidx.compose.ui.geometry.Offset(1600f, 2800f),
-                                radius = 1000f,
-                            )
-                        )
+            Box(Modifier.fillMaxSize()) {
+                AppBackdrop(
+                    isDark = ui.profile.policy.theme != "light",
+                    accent = accent,
+                    modifier = Modifier.matchParentSize(),
                 )
                 if (ui.loading) {
                     CircularProgressIndicator(Modifier.align(Alignment.Center))
