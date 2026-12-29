@@ -2063,11 +2063,12 @@ private fun ServerRow(
                 }
             }
         }
-        if (showDivider)
-            HorizontalDivider(
-                thickness = 1.dp,
-                color = palette.rowDivider,
-                modifier = Modifier.padding(horizontal = 12.dp),
+        if (!last)
+            Spacer(
+                Modifier.fillMaxWidth()
+                    .padding(horizontal = 12.dp)
+                    .height(1.dp)
+                    .drawBehind { if (showDivider) drawRect(palette.rowDivider) }
             )
     }
 }

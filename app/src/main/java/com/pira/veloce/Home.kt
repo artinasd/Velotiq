@@ -329,7 +329,8 @@ private object HomeHero {
 }
 
 private const val HERO_RING_TURN_MS = 14_000
-private const val HERO_WAVE_BREATH_MS = 4_200
+private const val HERO_WAVE_BREATH_MS = 3_600
+private const val HERO_WAVE_DRIFT_MS = 5_800
 
 /**
  * Static hero backdrop: a deep indigo→violet mesh that fades out at the bottom.
@@ -1028,19 +1029,25 @@ private fun ConnectingSpinner(connectingSince: Long?, modifier: Modifier = Modif
 
 /**
  * Hero dial: three independent layers. Every layer records its drawing once per size/state;
- * motion only changes GPU layer properties (scaleY / rotationZ) read in the draw phase, so
+ * motion only changes GPU layer properties (scaleY / scaleX / translationX / rotationZ) read in the draw phase, so
  * animating causes no recomposition, no relayout and no re-recording of paths.
  */
 @Composable
 private fun HeroDial(active: Boolean, starting: Boolean, motion: Boolean, modifier: Modifier = Modifier) {
     val breath: State<Float>
+    val drift: State<Float>
     val turn: State<Float>
     if (motion) {
         val transition = rememberInfiniteTransition(label = "hero")
         breath = transition.animateFloat(
-            0.9f, 1.08f,
+            0.82f, 1.16f,
             infiniteRepeatable(tween(HERO_WAVE_BREATH_MS, easing = FastOutSlowInEasing), RepeatMode.Reverse),
             label = "breath",
+        )
+        drift = transition.animateFloat(
+            -1f, 1f,
+            infiniteRepeatable(tween(HERO_WAVE_DRIFT_MS, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+            label = "drift",
         )
         turn = transition.animateFloat(
             0f, 360f,
@@ -1049,10 +1056,18 @@ private fun HeroDial(active: Boolean, starting: Boolean, motion: Boolean, modifi
         )
     } else {
         breath = remember { mutableFloatStateOf(1f) }
+        drift = remember { mutableFloatStateOf(0f) }
         turn = remember { mutableFloatStateOf(0f) }
     }
     Box(modifier, contentAlignment = Alignment.Center) {
-        HeroWaves(active, Modifier.matchParentSize().graphicsLayer { scaleY = breath.value })
+        HeroWaves(
+            active,
+            Modifier.matchParentSize().graphicsLayer {
+                scaleY = breath.value
+                translationX = drift.value * 6.dp.toPx()
+                scaleX = 1f + (breath.value - 1f) * 0.25f
+            },
+        )
         ConnectionDial(active, Modifier.matchParentSize())
         HeroGlowRing(
             starting,
