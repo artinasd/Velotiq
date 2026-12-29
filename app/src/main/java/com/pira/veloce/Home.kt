@@ -328,6 +328,120 @@ private object HomeHero {
         )
 }
 
+/** Theme-specific colors for the Home hero backdrop, pills, status, and toolbar. */
+internal data class HomeHeroStyle(
+    val backdropTop: Color,
+    val backdropMid: Color,
+    val backdropLower: Color,
+    val backdropTail: Color,
+    val purpleBlob: Color,
+    val purpleBlobAlpha: Float,
+    val blueBlob: Color,
+    val blueBlobAlpha: Float,
+    val magentaBlob: Color,
+    val magentaBlobAlpha: Float,
+    val glassFill: Color,
+    val glassBorder: Color,
+    val statusOffText: Color,
+    val statusOnText: Color,
+    val dotOff: Color,
+    val dotOn: Color,
+    val dotStarting: Color,
+    val header: HomeHeaderPalette,
+    val toggles: HomeServerLockPalette,
+)
+
+private val HomeHeroDarkStyle =
+    HomeHeroStyle(
+        backdropTop = HomeHero.Deep,
+        backdropMid = HomeHero.Indigo,
+        backdropLower = HomeHero.Indigo,
+        backdropTail = HomeHero.Indigo,
+        purpleBlob = HomeHero.Purple,
+        purpleBlobAlpha = 0.85f,
+        blueBlob = HomeHero.Electric,
+        blueBlobAlpha = 0.55f,
+        magentaBlob = HomeHero.Magenta,
+        magentaBlobAlpha = 0.22f,
+        glassFill = HomeHero.GlassFill,
+        glassBorder = HomeHero.GlassBorder,
+        statusOffText = HomeHero.Muted,
+        statusOnText = HomeHero.Cyan,
+        dotOff = Color(0x99ffffff),
+        dotOn = HomeHero.Cyan,
+        dotStarting = HomeHero.Magenta,
+        header = HomeHero.header,
+        toggles = HomeHero.toggles,
+    )
+
+private val HomeHeroLightStyle =
+    HomeHeroStyle(
+        backdropTop = Color(0xff4341a2),
+        backdropMid = Color(0xff5c56c2),
+        backdropLower = Color(0xff928be2),
+        backdropTail = Color(0xffd7d5f7),
+        purpleBlob = Color(0xff865fe0),
+        purpleBlobAlpha = 0.44f,
+        blueBlob = Color(0xff5377f5),
+        blueBlobAlpha = 0.30f,
+        magentaBlob = Color(0xffcc7ef5),
+        magentaBlobAlpha = 0.12f,
+        glassFill = Color(0x2817154f),
+        glassBorder = Color(0x52ffffff),
+        statusOffText = Color(0xf0ffffff),
+        statusOnText = Color(0xffc9f8ff),
+        dotOff = Color(0xc7ffffff),
+        dotOn = Color(0xff5ceeff),
+        dotStarting = Color(0xffff8cf6),
+        header =
+            HomeHeaderPalette(
+                bylineWord = Color(0xd4ffffff),
+                bylineBrand = Color(0xf0ffffff),
+                plusFill = Color(0x3317154f),
+                plusBorder = Color(0x59ffffff),
+                qrFill = Color(0x2617154f),
+                qrBorder = Color(0x4dffffff),
+                importGlyph = HomeHero.Text,
+                mutedGlyph = Color(0xebffffff),
+            ),
+        toggles =
+            HomeServerLockPalette(
+                onFill = Color(0x4a0d5c85),
+                onBorder = Color(0xd96eeeff),
+                onContent = Color(0xffe6fbff),
+                offFill = Color(0x2817154f),
+                offBorder = Color(0x52ffffff),
+                offContent = Color(0xebffffff),
+            ),
+    )
+
+internal fun homeHeroStyleFor(isDark: Boolean): HomeHeroStyle =
+    if (isDark) HomeHeroDarkStyle else HomeHeroLightStyle
+
+/**
+ * Portal-anchored perceptual ease-out alpha stops for the Light-theme hero fade.
+ * A raised-cosine^2.2 curve keeps zero slope at both ends and counters sRGB gamma
+ * acceleration onto white so the transition dissolves cleanly without Mach bands.
+ */
+internal fun computeLightHeroFadeStops(
+    heightPx: Float,
+    portalTailPx: Float,
+    steps: Int = 14,
+): List<Pair<Float, Float>> {
+    if (heightPx <= 0f || steps < 2) return listOf(0f to 1f, 1f to 0f)
+    val startFrac = ((heightPx - portalTailPx) / heightPx).coerceIn(0.38f, 0.62f)
+    val stops = ArrayList<Pair<Float, Float>>(steps + 2)
+    stops.add(0f to 1f)
+    stops.add(startFrac to 1f)
+    for (i in 1..steps) {
+        val u = i.toFloat() / steps
+        val pos = if (i == steps) 1f else startFrac + u * (1f - startFrac)
+        val alpha = if (i == steps) 0f else (0.5 * (1.0 + cos(PI * u))).pow(2.2).toFloat()
+        stops.add(pos to alpha)
+    }
+    return stops
+}
+
 private const val HERO_RING_TURN_SEC = 14.0
 private const val HERO_GLOW_BREATH_SEC = 5.4
 private const val HERO_WAVE_FORWARD_SEC = 7.2
@@ -416,12 +530,18 @@ private class SingleEntryBitmapCache<K> {
     }
 }
 
-private data class HeroBackdropKey(val widthPx: Int, val heightPx: Int)
+private data class HeroBackdropKey(
+    val widthPx: Int,
+    val heightPx: Int,
+    val densityBits: Int,
+    val isDark: Boolean,
+)
 private data class HeroDialBitmapKey(
     val widthPx: Int,
     val heightPx: Int,
     val densityBits: Int,
     val flag: Boolean,
+    val isDark: Boolean,
 )
 
 private val heroBackdropCache = SingleEntryBitmapCache<HeroBackdropKey>()
@@ -431,60 +551,101 @@ private val heroRingCache = SingleEntryBitmapCache<HeroDialBitmapKey>()
 private val heroBrandIconCache = SingleEntryBitmapCache<Int>()
 
 /**
- * Static hero backdrop: a deep indigo→violet mesh faded to transparent at the bottom.
- * Pre-rendered once into a downscaled GPU texture (with the DstIn fade baked in) so
- * scrolling and hero motion never allocate an offscreen FBO or rerun gradient shaders.
+ * Static hero backdrop: a deep indigo→violet mesh (Dark) or softened periwinkle-violet
+ * mist (Light) faded to transparent at the bottom. Pre-rendered once into a downscaled
+ * GPU texture (with the DstIn fade baked in) so scrolling and hero motion never allocate
+ * an offscreen FBO or rerun gradient shaders.
  */
 @Composable
-private fun HomeHeroBackdrop(modifier: Modifier) {
+private fun HomeHeroBackdrop(isDark: Boolean, modifier: Modifier) {
     Spacer(
         modifier.drawWithCache {
             val w = size.width.roundToInt()
             val h = size.height.roundToInt()
             if (w <= 0 || h <= 0) return@drawWithCache onDrawBehind {}
-            val bmp = heroBackdropCache.getOrCreate(HeroBackdropKey(w, h)) {
+            val bmp = heroBackdropCache.getOrCreate(HeroBackdropKey(w, h, density.toRawBits(), isDark)) {
                 val scale = if (w > 420) 420f / w else 1f
                 val bw = (w * scale).roundToInt().coerceAtLeast(1)
                 val bh = (h * scale).roundToInt().coerceAtLeast(1)
                 val bitmap = ImageBitmap(bw, bh)
                 val canvas = androidx.compose.ui.graphics.Canvas(bitmap)
                 val drawSize = Size(bw.toFloat(), bh.toFloat())
+                val style = homeHeroStyleFor(isDark)
                 CanvasDrawScope().draw(
                     density = Density(density * scale, fontScale),
                     layoutDirection = layoutDirection,
                     canvas = canvas,
                     size = drawSize,
                 ) {
-                    val base = Brush.verticalGradient(
-                        0f to HomeHero.Deep,
-                        0.45f to HomeHero.Indigo,
-                        1f to HomeHero.Indigo,
-                    )
-                    val purpleBlob = Brush.radialGradient(
-                        listOf(HomeHero.Purple.copy(.85f), HomeHero.Purple.copy(.0f)),
-                        Offset(drawSize.width * .92f, drawSize.height * .12f),
-                        drawSize.width * .75f,
-                    )
-                    val blueBlob = Brush.radialGradient(
-                        listOf(HomeHero.Electric.copy(.55f), HomeHero.Electric.copy(.0f)),
-                        Offset(drawSize.width * .05f, drawSize.height * .55f),
-                        drawSize.width * .7f,
-                    )
-                    val magentaBlob = Brush.radialGradient(
-                        listOf(HomeHero.Magenta.copy(.22f), HomeHero.Magenta.copy(.0f)),
-                        Offset(drawSize.width * .75f, drawSize.height * .78f),
-                        drawSize.width * .5f,
-                    )
-                    val fade = Brush.verticalGradient(
-                        0f to Color.Black,
-                        0.72f to Color.Black,
-                        1f to Color.Transparent,
-                    )
-                    drawRect(base)
-                    drawRect(purpleBlob)
-                    drawRect(blueBlob)
-                    drawRect(magentaBlob)
-                    drawRect(fade, blendMode = BlendMode.DstIn)
+                    if (isDark) {
+                        val base = Brush.verticalGradient(
+                            0f to style.backdropTop,
+                            0.45f to style.backdropMid,
+                            1f to style.backdropTail,
+                        )
+                        val purpleBlob = Brush.radialGradient(
+                            listOf(style.purpleBlob.copy(style.purpleBlobAlpha), style.purpleBlob.copy(0f)),
+                            Offset(drawSize.width * .92f, drawSize.height * .12f),
+                            drawSize.width * .75f,
+                        )
+                        val blueBlob = Brush.radialGradient(
+                            listOf(style.blueBlob.copy(style.blueBlobAlpha), style.blueBlob.copy(0f)),
+                            Offset(drawSize.width * .05f, drawSize.height * .55f),
+                            drawSize.width * .7f,
+                        )
+                        val magentaBlob = Brush.radialGradient(
+                            listOf(style.magentaBlob.copy(style.magentaBlobAlpha), style.magentaBlob.copy(0f)),
+                            Offset(drawSize.width * .75f, drawSize.height * .78f),
+                            drawSize.width * .5f,
+                        )
+                        val fade = Brush.verticalGradient(
+                            0f to Color.Black,
+                            0.72f to Color.Black,
+                            1f to Color.Transparent,
+                        )
+                        drawRect(base)
+                        drawRect(purpleBlob)
+                        drawRect(blueBlob)
+                        drawRect(magentaBlob)
+                        drawRect(fade, blendMode = BlendMode.DstIn)
+                    } else {
+                        val fadeStops = computeLightHeroFadeStops(
+                            heightPx = drawSize.height,
+                            portalTailPx = (HomeDialMetrics.PORTAL_DP + 34f).dp.toPx(),
+                        )
+                        val fadeStart = fadeStops[1].first
+                        val midStop = (fadeStart * 0.80f).coerceIn(0.28f, 0.52f)
+                        val lowerStop = (fadeStart + (1f - fadeStart) * 0.40f).coerceIn(midStop + 0.08f, 0.88f)
+                        val base = Brush.verticalGradient(
+                            0f to style.backdropTop,
+                            midStop to style.backdropMid,
+                            lowerStop to style.backdropLower,
+                            1f to style.backdropTail,
+                        )
+                        val purpleBlob = Brush.radialGradient(
+                            listOf(style.purpleBlob.copy(style.purpleBlobAlpha), style.purpleBlob.copy(0f)),
+                            Offset(drawSize.width * .92f, drawSize.height * .12f),
+                            drawSize.width * .75f,
+                        )
+                        val blueBlob = Brush.radialGradient(
+                            listOf(style.blueBlob.copy(style.blueBlobAlpha), style.blueBlob.copy(0f)),
+                            Offset(drawSize.width * .05f, drawSize.height * .48f),
+                            drawSize.width * .70f,
+                        )
+                        val magentaBlob = Brush.radialGradient(
+                            listOf(style.magentaBlob.copy(style.magentaBlobAlpha), style.magentaBlob.copy(0f)),
+                            Offset(drawSize.width * .75f, drawSize.height * .64f),
+                            drawSize.width * .50f,
+                        )
+                        val fade = Brush.verticalGradient(
+                            *fadeStops.map { (pos, a) -> pos to Color.Black.copy(alpha = a) }.toTypedArray()
+                        )
+                        drawRect(base)
+                        drawRect(purpleBlob)
+                        drawRect(blueBlob)
+                        drawRect(magentaBlob)
+                        drawRect(fade, blendMode = BlendMode.DstIn)
+                    }
                 }
                 bitmap.prepareToDraw()
                 bitmap
@@ -579,172 +740,187 @@ fun Home(
         }
     val accent = tint
     val isDark = darkTheme
-    val headerPalette = HomeHero.header
-    val lockPalette = HomeHero.toggles
+    val heroStyle = homeHeroStyleFor(isDark)
+    val headerPalette = heroStyle.header
+    val lockPalette = heroStyle.toggles
     val motion = p.policy.motion
     val dotColor =
         when {
-            active -> HomeHero.Cyan
-            phase == Phase.STARTING -> HomeHero.Magenta
-            else -> Color(0x99ffffff)
+            active -> heroStyle.dotOn
+            phase == Phase.STARTING -> heroStyle.dotStarting
+            else -> heroStyle.dotOff
         }
 
     Box(Modifier.fillMaxWidth()) {
         val portalSize = HomeDialMetrics.PORTAL_DP.dp
+        val showPing = active && remember(p, session.sourceId, session.id) {
+            p.findNode(session.sourceId, session.id)?.second?.let {
+                !VpnProfiles.hasNoDelayTest(it)
+            } == true
+        }
         Column(
             Modifier.fillMaxWidth().padding(bottom = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-          Box(Modifier.fillMaxWidth()) {
-            HomeHeroBackdrop(Modifier.matchParentSize())
-            Column(
-                Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-            HomeTopBar(
-                lang = lang,
-                busy = busy,
-                palette = headerPalette,
-                onQuickImport = onQuickImport,
-                onQrImport = onQrImport,
-                onAdd = onAdd,
-                onSettings = onSettings,
-                onLogs = onLogs,
-            )
-            HomeStatusBar(
-                statusText = tr(lang, status).uppercase(),
-                dotColor = dotColor,
-                textColor = if (active) HomeHero.Cyan else HomeHero.Muted,
-                rtl = langOf(lang).rtl,
-                lang = lang,
-                serverLocked = p.policy.serverLock,
-                toggleEnabled = !busy,
-                lockPalette = lockPalette,
-                onToggleServerLock = onToggleServerLock,
-                killSwitchOn = killSwitchOn,
-                onKillSwitch = onKillSwitch,
-            )
-            ConnectionClock(duration)
-                Box(
-                    Modifier.fillMaxWidth().height(portalSize),
-                    contentAlignment = Alignment.Center,
+            Box(Modifier.fillMaxWidth()) {
+                if (!isDark) HomeHeroBackdrop(isDark = false, modifier = Modifier.matchParentSize())
+                Column(
+                    Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    HeroDial(
-                        active = active,
-                        starting = phase == Phase.STARTING,
-                        motion = motion,
-                        isScrolling = isScrolling,
-                        modifier = Modifier.matchParentSize(),
-                    )
-                    Box(
-                        Modifier.size(HomeDialMetrics.FACE_DIAMETER_DP.dp)
-                            .clip(CircleShape)
-                            .clickable(
-                                enabled = !busy && phase != Phase.STOPPING,
-                                onClickLabel = tr(lang, action),
-                                role = Role.Button,
-                                onClick = onPower,
-                            ),
-                        contentAlignment = Alignment.Center,
+                    Box(Modifier.fillMaxWidth()) {
+                        if (isDark) HomeHeroBackdrop(isDark = true, modifier = Modifier.matchParentSize())
+                        Column(
+                            Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            HomeTopBar(
+                                lang = lang,
+                                busy = busy,
+                                palette = headerPalette,
+                                onQuickImport = onQuickImport,
+                                onQrImport = onQrImport,
+                                onAdd = onAdd,
+                                onSettings = onSettings,
+                                onLogs = onLogs,
+                            )
+                            HomeStatusBar(
+                                statusText = tr(lang, status).uppercase(),
+                                dotColor = dotColor,
+                                textColor = if (active) heroStyle.statusOnText else heroStyle.statusOffText,
+                                pillFill = heroStyle.glassFill,
+                                pillBorder = heroStyle.glassBorder,
+                                rtl = langOf(lang).rtl,
+                                lang = lang,
+                                serverLocked = p.policy.serverLock,
+                                toggleEnabled = !busy,
+                                lockPalette = lockPalette,
+                                onToggleServerLock = onToggleServerLock,
+                                killSwitchOn = killSwitchOn,
+                                onKillSwitch = onKillSwitch,
+                            )
+                            ConnectionClock(duration)
+                            Box(
+                                Modifier.fillMaxWidth().height(portalSize),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                HeroDial(
+                                    active = active,
+                                    starting = phase == Phase.STARTING,
+                                    motion = motion,
+                                    isDark = isDark,
+                                    isScrolling = isScrolling,
+                                    modifier = Modifier.matchParentSize(),
+                                )
+                                Box(
+                                    Modifier.size(HomeDialMetrics.FACE_DIAMETER_DP.dp)
+                                        .clip(CircleShape)
+                                        .clickable(
+                                            enabled = !busy && phase != Phase.STOPPING,
+                                            onClickLabel = tr(lang, action),
+                                            role = Role.Button,
+                                            onClick = onPower,
+                                        ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (phase == Phase.STARTING || phase == Phase.STOPPING) {
+                                        ConnectingSpinner(
+                                            if (phase == Phase.STARTING && p.policy.motion) connectingSince else null,
+                                            Modifier.fillMaxSize(HomeDialMetrics.SPINNER_FRACTION),
+                                        )
+                                    } else {
+                                        Icon(
+                                            Icons.Outlined.PowerSettingsNew,
+                                            tr(lang, action),
+                                            tint = HomeHero.Text,
+                                            modifier = Modifier.size(HomeDialMetrics.POWER_ICON_DP.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Column(
+                        Modifier.padding(bottom = if (!isDark) 4.dp else 0.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        if (phase == Phase.STARTING || phase == Phase.STOPPING) {
-                            ConnectingSpinner(
-                                if (phase == Phase.STARTING && p.policy.motion) connectingSince else null,
-                                Modifier.fillMaxSize(HomeDialMetrics.SPINNER_FRACTION),
-                            )
-                        } else {
-                            Icon(
-                                Icons.Outlined.PowerSettingsNew,
+                        /**
+                         * Ping of the connected config, measured once
+                         * after connecting (see VeloceModel.watchHomePing)
+                         * and shown only when this config has a delay
+                         * test at all. Tapping it re-tests this config.
+                         * While the ping button is shown it replaces the
+                         * "Tap to disconnect" text under the power
+                         * button; profiles with no delay test keep that
+                         * text. The power button itself still
+                         * disconnects, with the same accessibility label.
+                         */
+                        if (!showPing)
+                            Text(
                                 tr(lang, action),
-                                tint = HomeHero.Text,
-                                modifier = Modifier.size(HomeDialMetrics.POWER_ICON_DP.dp),
+                                color = if (active) accent else Ice,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
                             )
+                        if (showPing) {
+                            val label =
+                                ping?.label?.let { trMessage(lang, it) }
+                                    ?: tr(lang, "Testing…")
+                            Row(
+                                Modifier.shadow(8.dp, RoundedCornerShape(999.dp), clip = false)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(panelBlend(tint, .12f))
+                                    .border(1.dp, tint.copy(.45f), RoundedCornerShape(999.dp))
+                                    .clickable(
+                                        enabled = !busy && ping?.busy != true,
+                                        role = Role.Button,
+                                        onClickLabel =
+                                            tr(lang, "Tap to test ping again"),
+                                        onClick = onPing,
+                                    )
+                                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Speed,
+                                    null,
+                                    tint = if (ping?.problem != null) Coral else accent,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    tr(lang, "Ping") + " · " + label,
+                                    color =
+                                        when {
+                                            ping?.problem != null -> Coral
+                                            ping?.median != null && ping.median > 500 ->
+                                                Violet
+                                            else -> accent
+                                        },
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
                         }
                     }
                 }
             }
-          }
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                /**
-                 * Ping of the connected config, measured once
-                 * after connecting (see VeloceModel.watchHomePing)
-                 * and shown only when this config has a delay
-                 * test at all. Tapping it re-tests this config.
-                 * While the ping button is shown it replaces the
-                 * "Tap to disconnect" text under the power
-                 * button; profiles with no delay test keep that
-                 * text. The power button itself still
-                 * disconnects, with the same accessibility label.
-                 */
-                val showPing = active && remember(p, session.sourceId, session.id) {
-                    p.findNode(session.sourceId, session.id)?.second?.let {
-                        !VpnProfiles.hasNoDelayTest(it)
-                    } == true
-                }
-                if (!showPing)
-                    Text(
-                        tr(lang, action),
-                        color = if (active) accent else Ice,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
-                if (showPing) {
-                    val label =
-                        ping?.label?.let { trMessage(lang, it) }
-                            ?: tr(lang, "Testing…")
-                    Row(
-                        Modifier.shadow(8.dp, RoundedCornerShape(999.dp), clip = false)
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(panelBlend(tint, .12f))
-                            .border(1.dp, tint.copy(.45f), RoundedCornerShape(999.dp))
-                            .clickable(
-                                enabled = !busy && ping?.busy != true,
-                                role = Role.Button,
-                                onClickLabel =
-                                    tr(lang, "Tap to test ping again"),
-                                onClick = onPing,
-                            )
-                            .padding(horizontal = 14.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Icon(
-                            Icons.Outlined.Speed,
-                            null,
-                            tint = if (ping?.problem != null) Coral else accent,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Text(
-                            tr(lang, "Ping") + " · " + label,
-                            color =
-                                when {
-                                    ping?.problem != null -> Coral
-                                    ping?.median != null && ping.median > 500 ->
-                                        Violet
-                                    else -> accent
-                                },
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
+            val notice = session.problem ?: session.disconnectNote
+            if (notice != null) {
+                val context = LocalContext.current
+                if (session.problem != null) {
+                    LaunchedEffect(session.problem) {
+                        withContext(Dispatchers.IO) { ConnectionLog.markErrorSeen(context) }
                     }
                 }
-                val notice = session.problem ?: session.disconnectNote
-                if (notice != null) {
-                    val context = LocalContext.current
-                    if (session.problem != null) {
-                        LaunchedEffect(session.problem) {
-                            withContext(Dispatchers.IO) { ConnectionLog.markErrorSeen(context) }
-                        }
-                    }
-                    Text(
-                        trMessage(lang, notice),
-                        color = if (session.problem != null) Coral else Mist,
-                        fontSize = 12.sp,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp),
-                    )
-                }
+                Text(
+                    trMessage(lang, notice),
+                    color = if (session.problem != null) Coral else Mist,
+                    fontSize = 12.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp),
+                )
             }
         }
     }
@@ -756,6 +932,8 @@ private fun HomeStatusBar(
     statusText: String,
     dotColor: Color,
     textColor: Color,
+    pillFill: Color,
+    pillBorder: Color,
     rtl: Boolean,
     lang: String,
     serverLocked: Boolean,
@@ -770,8 +948,8 @@ private fun HomeStatusBar(
         content = {
             Row(
                 modifier = Modifier.clip(RoundedCornerShape(999.dp))
-                    .background(HomeHero.GlassFill)
-                    .border(1.dp, HomeHero.GlassBorder, RoundedCornerShape(999.dp))
+                    .background(pillFill)
+                    .border(1.dp, pillBorder, RoundedCornerShape(999.dp))
                     .padding(horizontal = 12.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(7.dp),
@@ -1193,6 +1371,7 @@ private fun HeroDial(
     active: Boolean,
     starting: Boolean,
     motion: Boolean,
+    isDark: Boolean,
     isScrolling: () -> Boolean = { false },
     modifier: Modifier = Modifier,
 ) {
@@ -1228,6 +1407,7 @@ private fun HeroDial(
     Box(modifier.graphicsLayer(), contentAlignment = Alignment.Center) {
         HeroAmbientGlow(
             active = active,
+            isDark = isDark,
             modifier =
                 Modifier.size(HomeDialMetrics.PORTAL_DP.dp).graphicsLayer {
                     val pulse =
@@ -1244,12 +1424,14 @@ private fun HeroDial(
         )
         HeroWaves(
             active = active,
+            isDark = isDark,
             elapsedSec = { elapsedSec.doubleValue },
             modifier = Modifier.matchParentSize(),
         )
-        ConnectionDial(active, Modifier.size(HomeDialMetrics.PORTAL_DP.dp))
+        ConnectionDial(active, isDark, Modifier.size(HomeDialMetrics.PORTAL_DP.dp))
         HeroGlowRing(
             starting = starting,
+            isDark = isDark,
             modifier =
                 Modifier.size(HomeDialMetrics.PORTAL_DP.dp).graphicsLayer {
                     rotationZ =
@@ -1265,13 +1447,13 @@ private fun HeroDial(
 
 /** Symmetric circular ambient aura behind the dial; cached as a downscaled GPU bitmap. */
 @Composable
-private fun HeroAmbientGlow(active: Boolean, modifier: Modifier) {
+private fun HeroAmbientGlow(active: Boolean, isDark: Boolean, modifier: Modifier) {
     Spacer(
         modifier.drawWithCache {
             val w = size.width.roundToInt()
             val h = size.height.roundToInt()
             if (w <= 0 || h <= 0) return@drawWithCache onDrawBehind {}
-            val key = HeroDialBitmapKey(w, h, density.toRawBits(), active)
+            val key = HeroDialBitmapKey(w, h, density.toRawBits(), active, isDark)
             val bmp = heroGlowCache.getOrCreate(key) {
                 val maxDim = max(w, h)
                 val scale = if (maxDim > 220) 220f / maxDim else 1f
@@ -1289,24 +1471,43 @@ private fun HeroAmbientGlow(active: Boolean, modifier: Modifier) {
                     val center = Offset(drawSize.width * 0.5f, drawSize.height * 0.5f)
                     val radius = drawSize.minDimension * 0.5f
                     val glow =
-                        if (active) {
-                            Brush.radialGradient(
-                                0f to HomeHero.Cyan.copy(alpha = 0.54f),
-                                0.42f to HomeHero.Electric.copy(alpha = 0.28f),
-                                0.76f to HomeHero.Cyan.copy(alpha = 0.08f),
-                                1f to HomeHero.Cyan.copy(alpha = 0f),
-                                center = center,
-                                radius = radius,
-                            )
-                        } else {
-                            Brush.radialGradient(
-                                0f to Color(0xff7d3ff5).copy(alpha = 0.50f),
-                                0.44f to HomeHero.Magenta.copy(alpha = 0.22f),
-                                0.78f to HomeHero.Electric.copy(alpha = 0.08f),
-                                1f to HomeHero.Electric.copy(alpha = 0f),
-                                center = center,
-                                radius = radius,
-                            )
+                        when {
+                            isDark && active ->
+                                Brush.radialGradient(
+                                    0f to HomeHero.Cyan.copy(alpha = 0.54f),
+                                    0.42f to HomeHero.Electric.copy(alpha = 0.28f),
+                                    0.76f to HomeHero.Cyan.copy(alpha = 0.08f),
+                                    1f to HomeHero.Cyan.copy(alpha = 0f),
+                                    center = center,
+                                    radius = radius,
+                                )
+                            isDark ->
+                                Brush.radialGradient(
+                                    0f to Color(0xff7d3ff5).copy(alpha = 0.50f),
+                                    0.44f to HomeHero.Magenta.copy(alpha = 0.22f),
+                                    0.78f to HomeHero.Electric.copy(alpha = 0.08f),
+                                    1f to HomeHero.Electric.copy(alpha = 0f),
+                                    center = center,
+                                    radius = radius,
+                                )
+                            active ->
+                                Brush.radialGradient(
+                                    0f to Color(0xff14b8e8).copy(alpha = 0.34f),
+                                    0.42f to Color(0xff4d6ef5).copy(alpha = 0.16f),
+                                    0.76f to Color(0xff14b8e8).copy(alpha = 0.05f),
+                                    1f to Color(0xff14b8e8).copy(alpha = 0f),
+                                    center = center,
+                                    radius = radius,
+                                )
+                            else ->
+                                Brush.radialGradient(
+                                    0f to Color(0xff7854f2).copy(alpha = 0.34f),
+                                    0.44f to Color(0xffc45df5).copy(alpha = 0.15f),
+                                    0.76f to Color(0xff5c7cff).copy(alpha = 0.05f),
+                                    1f to Color(0xff5c7cff).copy(alpha = 0f),
+                                    center = center,
+                                    radius = radius,
+                                )
                         }
                     drawCircle(glow, radius, center)
                 }
@@ -1326,7 +1527,7 @@ private fun HeroAmbientGlow(active: Boolean, modifier: Modifier) {
  * Uses pre-allocated Path/Brush/envelope tables so drawing allocates zero objects per frame.
  */
 @Composable
-private fun HeroWaves(active: Boolean, elapsedSec: () -> Double, modifier: Modifier) {
+private fun HeroWaves(active: Boolean, isDark: Boolean, elapsedSec: () -> Double, modifier: Modifier) {
     Spacer(
         modifier.drawWithCache {
             val w = size.width
@@ -1344,44 +1545,82 @@ private fun HeroWaves(active: Boolean, elapsedSec: () -> Double, modifier: Modif
             val companionsCounter = Path()
 
             val forwardBrush =
-                if (active) {
-                    Brush.horizontalGradient(
-                        0.00f to HomeHero.Cyan.copy(alpha = 0f),
-                        0.12f to HomeHero.Cyan,
-                        0.38f to Color(0xffb5faff),
-                        0.64f to Color(0xff4e7bff),
-                        0.88f to HomeHero.Magenta,
-                        1.00f to HomeHero.Magenta.copy(alpha = 0f),
-                    )
-                } else {
-                    Brush.horizontalGradient(
-                        0.00f to Color(0xffff4fd8).copy(alpha = 0f),
-                        0.13f to Color(0xffff4fd8),
-                        0.40f to Color(0xffc45cff),
-                        0.66f to HomeHero.Cyan,
-                        0.88f to Color(0xff627bff),
-                        1.00f to Color(0xff627bff).copy(alpha = 0f),
-                    )
+                when {
+                    isDark && active ->
+                        Brush.horizontalGradient(
+                            0.00f to HomeHero.Cyan.copy(alpha = 0f),
+                            0.12f to HomeHero.Cyan,
+                            0.38f to Color(0xffb5faff),
+                            0.64f to Color(0xff4e7bff),
+                            0.88f to HomeHero.Magenta,
+                            1.00f to HomeHero.Magenta.copy(alpha = 0f),
+                        )
+                    isDark ->
+                        Brush.horizontalGradient(
+                            0.00f to Color(0xffff4fd8).copy(alpha = 0f),
+                            0.13f to Color(0xffff4fd8),
+                            0.40f to Color(0xffc45cff),
+                            0.66f to HomeHero.Cyan,
+                            0.88f to Color(0xff627bff),
+                            1.00f to Color(0xff627bff).copy(alpha = 0f),
+                        )
+                    active ->
+                        Brush.horizontalGradient(
+                            0.00f to Color(0xff00a6e0).copy(alpha = 0f),
+                            0.12f to Color(0xff00a6e0),
+                            0.38f to Color(0xff20b8f0),
+                            0.64f to Color(0xff3e62f5),
+                            0.88f to Color(0xffc83ce8),
+                            1.00f to Color(0xffc83ce8).copy(alpha = 0f),
+                        )
+                    else ->
+                        Brush.horizontalGradient(
+                            0.00f to Color(0xffd834e8).copy(alpha = 0f),
+                            0.13f to Color(0xffd834e8),
+                            0.40f to Color(0xff8b48f5),
+                            0.66f to Color(0xff00a8e8),
+                            0.88f to Color(0xff4660f2),
+                            1.00f to Color(0xff4660f2).copy(alpha = 0f),
+                        )
                 }
             val counterBrush =
-                if (active) {
-                    Brush.horizontalGradient(
-                        0.00f to Color(0xff6e7bff).copy(alpha = 0f),
-                        0.12f to Color(0xff6e7bff),
-                        0.38f to HomeHero.Cyan,
-                        0.66f to Color(0xffccf9ff),
-                        0.88f to HomeHero.Cyan,
-                        1.00f to HomeHero.Cyan.copy(alpha = 0f),
-                    )
-                } else {
-                    Brush.horizontalGradient(
-                        0.00f to HomeHero.Cyan.copy(alpha = 0f),
-                        0.13f to HomeHero.Cyan,
-                        0.40f to Color(0xff7ceeff),
-                        0.66f to HomeHero.Magenta,
-                        0.88f to Color(0xff9b5cff),
-                        1.00f to Color(0xff9b5cff).copy(alpha = 0f),
-                    )
+                when {
+                    isDark && active ->
+                        Brush.horizontalGradient(
+                            0.00f to Color(0xff6e7bff).copy(alpha = 0f),
+                            0.12f to Color(0xff6e7bff),
+                            0.38f to HomeHero.Cyan,
+                            0.66f to Color(0xffccf9ff),
+                            0.88f to HomeHero.Cyan,
+                            1.00f to HomeHero.Cyan.copy(alpha = 0f),
+                        )
+                    isDark ->
+                        Brush.horizontalGradient(
+                            0.00f to HomeHero.Cyan.copy(alpha = 0f),
+                            0.13f to HomeHero.Cyan,
+                            0.40f to Color(0xff7ceeff),
+                            0.66f to HomeHero.Magenta,
+                            0.88f to Color(0xff9b5cff),
+                            1.00f to Color(0xff9b5cff).copy(alpha = 0f),
+                        )
+                    active ->
+                        Brush.horizontalGradient(
+                            0.00f to Color(0xff4f66f5).copy(alpha = 0f),
+                            0.12f to Color(0xff4f66f5),
+                            0.38f to Color(0xff00a8e8),
+                            0.66f to Color(0xff30c2f5),
+                            0.88f to Color(0xff009cd8),
+                            1.00f to Color(0xff009cd8).copy(alpha = 0f),
+                        )
+                    else ->
+                        Brush.horizontalGradient(
+                            0.00f to Color(0xff00a6e6).copy(alpha = 0f),
+                            0.13f to Color(0xff00a6e6),
+                            0.40f to Color(0xff4684ff),
+                            0.66f to Color(0xffc83ce8),
+                            0.88f to Color(0xff7c4cf0),
+                            1.00f to Color(0xff7c4cf0).copy(alpha = 0f),
+                        )
                 }
 
             val glowWideA = Stroke(7.dp.toPx(), cap = StrokeCap.Round)
@@ -1391,6 +1630,13 @@ private fun HeroWaves(active: Boolean, elapsedSec: () -> Double, modifier: Modif
             val glowWideB = Stroke(6.5.dp.toPx(), cap = StrokeCap.Round)
             val companionB = Stroke(0.95.dp.toPx(), cap = StrokeCap.Round)
             val coreB = Stroke(1.5.dp.toPx(), cap = StrokeCap.Round)
+
+            val counterGlowAlpha = if (isDark) (if (active) 0.24f else 0.18f) else (if (active) 0.22f else 0.16f)
+            val counterCompanionAlpha = if (isDark) (if (active) 0.54f else 0.44f) else (if (active) 0.54f else 0.46f)
+            val counterCoreAlpha = if (isDark) (if (active) 0.94f else 0.86f) else (if (active) 0.92f else 0.86f)
+            val forwardGlowAlpha = if (isDark) (if (active) 0.30f else 0.24f) else (if (active) 0.26f else 0.22f)
+            val forwardCompanionAlpha = if (isDark) (if (active) 0.58f else 0.48f) else (if (active) 0.58f else 0.50f)
+            val forwardCoreAlpha = if (isDark) (if (active) 0.96f else 0.92f) else (if (active) 0.95f else 0.90f)
 
             fun appendSmoothStrand(path: Path, spec: HeroWaveRibbonSpec, t: Double) {
                 var prevX = xTable[0]
@@ -1431,14 +1677,14 @@ private fun HeroWaves(active: Boolean, elapsedSec: () -> Double, modifier: Modif
                 appendSmoothStrand(companionsCounter, HERO_WAVE_SPECS[5], t)
 
                 // Counter-flowing ribbon (back layer): soft halo + braided filaments + lead crest.
-                drawPath(leadCounter, counterBrush, alpha = if (active) 0.24f else 0.18f, style = glowWideB)
-                drawPath(companionsCounter, counterBrush, alpha = if (active) 0.54f else 0.44f, style = companionB)
-                drawPath(leadCounter, counterBrush, alpha = if (active) 0.94f else 0.86f, style = coreB)
+                drawPath(leadCounter, counterBrush, alpha = counterGlowAlpha, style = glowWideB)
+                drawPath(companionsCounter, counterBrush, alpha = counterCompanionAlpha, style = companionB)
+                drawPath(leadCounter, counterBrush, alpha = counterCoreAlpha, style = coreB)
 
                 // Forward-flowing ribbon (front layer): soft halo + braided filaments + lead crest.
-                drawPath(leadForward, forwardBrush, alpha = if (active) 0.30f else 0.24f, style = glowWideA)
-                drawPath(companionsForward, forwardBrush, alpha = if (active) 0.58f else 0.48f, style = companionA)
-                drawPath(leadForward, forwardBrush, alpha = if (active) 0.96f else 0.92f, style = coreA)
+                drawPath(leadForward, forwardBrush, alpha = forwardGlowAlpha, style = glowWideA)
+                drawPath(companionsForward, forwardBrush, alpha = forwardCompanionAlpha, style = companionA)
+                drawPath(leadForward, forwardBrush, alpha = forwardCoreAlpha, style = coreA)
             }
         }
     )
@@ -1446,13 +1692,13 @@ private fun HeroWaves(active: Boolean, elapsedSec: () -> Double, modifier: Modif
 
 /** Conic cyan→violet→magenta ring with a soft stroked glow; cached as a GPU bitmap and rotated. */
 @Composable
-private fun HeroGlowRing(starting: Boolean, modifier: Modifier) {
+private fun HeroGlowRing(starting: Boolean, isDark: Boolean, modifier: Modifier) {
     Spacer(
         modifier.drawWithCache {
             val w = size.width.roundToInt()
             val h = size.height.roundToInt()
             if (w <= 0 || h <= 0) return@drawWithCache onDrawBehind {}
-            val key = HeroDialBitmapKey(w, h, density.toRawBits(), starting)
+            val key = HeroDialBitmapKey(w, h, density.toRawBits(), starting, isDark)
             val bmp = heroRingCache.getOrCreate(key) {
                 val bitmap = ImageBitmap(w, h)
                 val canvas = androidx.compose.ui.graphics.Canvas(bitmap)
@@ -1465,10 +1711,10 @@ private fun HeroGlowRing(starting: Boolean, modifier: Modifier) {
                 ) {
                     val unit = drawSize.minDimension / HomeDialMetrics.PORTAL_DP
                     val center = Offset(drawSize.width / 2f, drawSize.height / 2f)
-                    val ring = Brush.sweepGradient(
-                        listOf(HomeHero.Cyan, HomeHero.Electric, HomeHero.Purple, HomeHero.Magenta, HomeHero.Cyan),
-                        center,
-                    )
+                    val ringColors =
+                        if (isDark) listOf(HomeHero.Cyan, HomeHero.Electric, HomeHero.Purple, HomeHero.Magenta, HomeHero.Cyan)
+                        else listOf(Color(0xff12bce8), HomeHero.Electric, Color(0xff6f3ce0), Color(0xffd63ce8), Color(0xff12bce8))
+                    val ring = Brush.sweepGradient(ringColors, center)
                     val arcRadius = HomeDialMetrics.ARC_RADIUS_DP * unit
                     val arcTopLeft = center - Offset(arcRadius, arcRadius)
                     val arcSize = Size(arcRadius * 2f, arcRadius * 2f)
@@ -1495,18 +1741,29 @@ private fun HeroGlowRing(starting: Boolean, modifier: Modifier) {
 
 /** Static dial base: rings, ticks and glass face; cached as a crisp GPU bitmap. */
 @Composable
-private fun ConnectionDial(active: Boolean, modifier: Modifier = Modifier) {
-    val color = if (active) HomeHero.Cyan else Color(0xffb9a8ff)
+private fun ConnectionDial(active: Boolean, isDark: Boolean, modifier: Modifier = Modifier) {
+    val color =
+        when {
+            isDark && active -> HomeHero.Cyan
+            isDark -> Color(0xffb9a8ff)
+            active -> Color(0xff0c9ed6)
+            else -> Color(0xff6258c4)
+        }
     val ice = HomeHero.Text
-    val fill = if (active) listOf(Color(0xff7af0ff), HomeHero.Electric, HomeHero.Purple)
-    else listOf(Color(0xff4a4f86), Color(0xff2a2d5e), Color(0xff191b3f))
+    val fill =
+        when {
+            isDark && active -> listOf(Color(0xff7af0ff), HomeHero.Electric, HomeHero.Purple)
+            isDark -> listOf(Color(0xff4a4f86), Color(0xff2a2d5e), Color(0xff191b3f))
+            active -> listOf(Color(0xff5adcf5), HomeHero.Electric, Color(0xff6a39d6))
+            else -> listOf(Color(0xff585da8), Color(0xff3a3e80), Color(0xff262a62))
+        }
 
     Spacer(
         modifier.drawWithCache {
             val w = size.width.roundToInt()
             val h = size.height.roundToInt()
             if (w <= 0 || h <= 0) return@drawWithCache onDrawBehind {}
-            val key = HeroDialBitmapKey(w, h, density.toRawBits(), active)
+            val key = HeroDialBitmapKey(w, h, density.toRawBits(), active, isDark)
             val bmp = heroDialBaseCache.getOrCreate(key) {
                 val bitmap = ImageBitmap(w, h)
                 val canvas = androidx.compose.ui.graphics.Canvas(bitmap)
@@ -1545,15 +1802,17 @@ private fun ConnectionDial(active: Boolean, modifier: Modifier = Modifier) {
                     val dialRim = Brush.sweepGradient(listOf(HomeHero.Cyan, HomeHero.Magenta, HomeHero.Cyan), center)
                     val dialStroke = Stroke(1.4.dp.toPx())
                     val innerBevelRadius = faceRadius - HomeDialMetrics.INNER_BEVEL_INSET_DP * unit
+                    val baseRingAlpha = if (isDark) .26f else .28f
+                    val minorTickColor = if (isDark) ice.copy(.22f) else color.copy(.32f)
                     HomeDialMetrics.RING_RADII_DP.forEachIndexed { i, radiusDp ->
                         drawCircle(
-                            color.copy(.26f - .06f * i),
+                            color.copy(baseRingAlpha - .06f * i),
                             radiusDp * unit,
                             style = ringStroke,
                         )
                     }
                     drawPath(majorMarks, color.copy(.7f), style = ringStroke)
-                    drawPath(minorMarks, ice.copy(.22f), style = ringStroke)
+                    drawPath(minorMarks, minorTickColor, style = ringStroke)
                     drawCircle(dialFill, faceRadius)
                     drawCircle(dialRim, faceRadius, style = dialStroke, alpha = .7f)
                     drawCircle(ice.copy(.14f), innerBevelRadius, style = ringStroke)
@@ -1619,7 +1878,7 @@ private fun HomePreviewHost(
     val fg = if (isDark) Color(0xfff5f7ff) else Color(0xff141826)
     val grad =
         if (isDark) listOf(Color(0xff101426), bg, Color(0xff0a0c17))
-        else listOf(Color(0xffeef2fa), bg, Color(0xffe6ebf5))
+        else listOf(Color(0xffe8ecfa), bg, Color(0xffe6ebf5))
     val prevDark = remember { darkTheme }
     SideEffect { darkTheme = isDark }
     DisposableEffect(Unit) { onDispose { darkTheme = prevDark } }

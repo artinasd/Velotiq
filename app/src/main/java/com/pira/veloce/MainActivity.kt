@@ -202,12 +202,12 @@ private fun AppBackdrop(isDark: Boolean, accent: Color, modifier: Modifier = Mod
                     drawRect(
                         Brush.verticalGradient(
                             if (isDark) listOf(Color(0xff121830), ink, Color(0xff090b16))
-                            else listOf(Color(0xfff2f5fc), ink, Color(0xffe3eaf6))
+                            else listOf(Color(0xffe8ecfa), ink, Color(0xffe3eaf6))
                         )
                     )
                     drawRect(
                         Brush.radialGradient(
-                            listOf(accent.copy(if (isDark) .16f else .20f), accent.copy(0f)),
+                            listOf(accent.copy(if (isDark) .16f else .18f), accent.copy(0f)),
                             center = Offset(0f, 0f),
                             radius = 900f * scale,
                         )

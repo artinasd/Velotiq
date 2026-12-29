@@ -1,6 +1,7 @@
 package com.pira.veloce
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
@@ -280,5 +281,144 @@ class HomeLayoutTest {
                 maxFrameJump < 2.5f,
             )
         }
+    }
+
+    @Test
+    fun darkHeroStyleRemainsUnchanged() {
+        val dark = homeHeroStyleFor(isDark = true)
+        assertEquals(Color(0xff110c38), dark.backdropTop)
+        assertEquals(Color(0xff2a1d82), dark.backdropMid)
+        assertEquals(Color(0xff2a1d82), dark.backdropLower)
+        assertEquals(Color(0xff2a1d82), dark.backdropTail)
+        assertEquals(Color(0xff6a2bd0), dark.purpleBlob)
+        assertEquals(0.85f, dark.purpleBlobAlpha, 0f)
+        assertEquals(Color(0xff3d5bff), dark.blueBlob)
+        assertEquals(0.55f, dark.blueBlobAlpha, 0f)
+        assertEquals(Color(0xffe14bff), dark.magentaBlob)
+        assertEquals(0.22f, dark.magentaBlobAlpha, 0f)
+        assertEquals(Color(0x1fffffff), dark.glassFill)
+        assertEquals(Color(0x3dffffff), dark.glassBorder)
+        assertEquals(Color(0xccffffff), dark.statusOffText)
+        assertEquals(Color(0xff38e1ff), dark.statusOnText)
+        assertEquals(Color(0x99ffffff), dark.dotOff)
+        assertEquals(Color(0xff38e1ff), dark.dotOn)
+        assertEquals(Color(0xffe14bff), dark.dotStarting)
+        assertEquals(Color(0x2e38e1ff), dark.toggles.onFill)
+        assertEquals(Color(0xbf38e1ff), dark.toggles.onBorder)
+        assertEquals(Color(0xffd9f9ff), dark.toggles.onContent)
+        assertEquals(Color(0x1fffffff), dark.toggles.offFill)
+        assertEquals(Color(0x3dffffff), dark.toggles.offBorder)
+        assertEquals(Color(0xdbffffff), dark.toggles.offContent)
+    }
+
+    @Test
+    fun lightHeroStyleReducesBackdropContrastAndMeetsForegroundWcag() {
+        val dark = homeHeroStyleFor(isDark = true)
+        val light = homeHeroStyleFor(isDark = false)
+
+        val lTop = relativeLuminance(light.backdropTop)
+        val lMid = relativeLuminance(light.backdropMid)
+        val lLower = relativeLuminance(light.backdropLower)
+        val lTail = relativeLuminance(light.backdropTail)
+        assertTrue(
+            "light backdropTop luminance should be > 5x dark floor ($lTop vs ${relativeLuminance(dark.backdropTop)})",
+            lTop > relativeLuminance(dark.backdropTop) * 5.0,
+        )
+        assertTrue("expected vertical lift top < mid < lower < tail", lTop < lMid && lMid < lLower && lLower < lTail)
+
+        // Hero title, byline, toolbar glyphs and pills over backdrop stops.
+        assertTrue(
+            "white title on light backdropTop >= 4.5",
+            contrastRatio(Color.White, light.backdropTop) >= 4.5,
+        )
+        assertTrue(
+            "white clock on light backdropMid >= 4.5",
+            contrastRatio(Color.White, light.backdropMid) >= 4.5,
+        )
+        assertTrue(
+            "bylineWord on light backdropTop >= 4.5",
+            contrastRatio(light.header.bylineWord.compositeOver(light.backdropTop), light.backdropTop) >= 4.5,
+        )
+        assertTrue(
+            "bylineBrand on light backdropTop >= 4.5",
+            contrastRatio(light.header.bylineBrand.compositeOver(light.backdropTop), light.backdropTop) >= 4.5,
+        )
+        assertTrue(
+            "mutedGlyph on light backdropTop >= 4.5",
+            contrastRatio(light.header.mutedGlyph.compositeOver(light.backdropTop), light.backdropTop) >= 4.5,
+        )
+        val qrBg = light.header.qrFill.compositeOver(light.backdropTop)
+        val plusBg = light.header.plusFill.compositeOver(light.backdropTop)
+        assertTrue("importGlyph on qrFill >= 4.5", contrastRatio(light.header.importGlyph, qrBg) >= 4.5)
+        assertTrue("importGlyph on plusFill >= 4.5", contrastRatio(light.header.importGlyph, plusBg) >= 4.5)
+
+        val statusBg = light.glassFill.compositeOver(light.backdropMid)
+        assertTrue(
+            "statusOffText on glassFill >= 4.5",
+            contrastRatio(light.statusOffText.compositeOver(statusBg), statusBg) >= 4.5,
+        )
+        assertTrue(
+            "statusOnText on glassFill >= 4.5",
+            contrastRatio(light.statusOnText.compositeOver(statusBg), statusBg) >= 4.5,
+        )
+
+        val toggleOnBg = light.toggles.onFill.compositeOver(light.backdropMid)
+        val toggleOffBg = light.toggles.offFill.compositeOver(light.backdropMid)
+        assertTrue(
+            "toggle ON content on onFill >= 4.5",
+            contrastRatio(light.toggles.onContent.compositeOver(toggleOnBg), toggleOnBg) >= 4.5,
+        )
+        assertTrue(
+            "toggle OFF content on offFill >= 4.5",
+            contrastRatio(light.toggles.offContent.compositeOver(toggleOffBg), toggleOffBg) >= 4.5,
+        )
+
+        // Action caption below dial over faded tail (alpha = 0.05 over #f4f6fb).
+        val pageBg = Color(0xfff4f6fb)
+        val fadedTail = light.backdropTail.copy(alpha = 0.05f).compositeOver(pageBg)
+        assertTrue("Ice text on faded tail >= 4.5", contrastRatio(Color(0xff141826), fadedTail) >= 4.5)
+        lightAccents.forEachIndexed { idx, accent ->
+            assertTrue("lightAccent $idx on faded tail >= 4.5", contrastRatio(accent, fadedTail) >= 4.5)
+        }
+    }
+
+    @Test
+    fun lightHeroFadeStopsAreSmoothAndPortalAnchored() {
+        val standard = computeLightHeroFadeStops(heightPx = 382f, portalTailPx = 210f)
+        val wrapped = computeLightHeroFadeStops(heightPx = 491f, portalTailPx = 210f)
+
+        listOf("standard" to standard, "wrapped" to wrapped).forEach { (label, stops) ->
+            assertEquals("$label starts at 0f", 0f, stops.first().first, 0f)
+            assertEquals("$label starts opaque", 1f, stops.first().second, 0f)
+            val startFrac = stops[1].first
+            assertEquals("$label holds opaque until startFrac", 1f, stops[1].second, 0f)
+            assertTrue("$label startFrac in [0.38, 0.62]: $startFrac", startFrac in 0.38f..0.62f)
+            assertEquals("$label ends at 1f", 1f, stops.last().first, 0f)
+            assertEquals("$label ends transparent", 0f, stops.last().second, 0f)
+
+            val stepDeltas = ArrayList<Float>()
+            for (i in 2 until stops.size) {
+                assertTrue(
+                    "$label positions strictly increasing at $i",
+                    stops[i].first > stops[i - 1].first,
+                )
+                assertTrue(
+                    "$label alpha strictly decreasing at $i",
+                    stops[i].second < stops[i - 1].second,
+                )
+                stepDeltas.add(stops[i - 1].second - stops[i].second)
+            }
+            val peakDelta = stepDeltas.maxOrNull() ?: 0f
+            val finalDelta = stepDeltas.last()
+            assertTrue(
+                "$label should decelerate gently at bottom (final=$finalDelta vs peak=$peakDelta)",
+                finalDelta < peakDelta * 0.20f,
+            )
+        }
+
+        assertTrue(
+            "wrapped large-font height must shift fade start downward so clock stays opaque",
+            wrapped[1].first > standard[1].first,
+        )
     }
 }
