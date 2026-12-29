@@ -5,12 +5,7 @@ package com.pira.veloce
 
 import android.os.SystemClock
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -28,6 +23,7 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -53,6 +49,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -60,6 +58,7 @@ import java.util.Locale
 import kotlin.math.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.withContext
 
 /** Fonts scoped exclusively to the Home brand lockup ("Arq" / "by ArtiqVPN"). */
@@ -328,52 +327,175 @@ private object HomeHero {
         )
 }
 
-private const val HERO_RING_TURN_MS = 14_000
-private const val HERO_WAVE_BREATH_MS = 3_600
-private const val HERO_WAVE_DRIFT_MS = 5_800
+private const val HERO_RING_TURN_SEC = 14.0
+private const val HERO_GLOW_BREATH_SEC = 5.4
+private const val HERO_WAVE_FORWARD_SEC = 7.2
+private const val HERO_WAVE_COUNTER_SEC = 9.4
+private const val HERO_FRAME_INTERVAL_NS = 14_000_000L
+private const val HERO_WAVE_SAMPLES = 28
+
+internal fun Color.dimmed(factor: Float): Color = copy(alpha = alpha * factor)
+
+internal data class HeroWaveRibbonSpec(
+    val direction: Float,
+    val periodSec: Double,
+    val primaryCycles: Float,
+    val harmonicCycles: Float,
+    val harmonicSpeedRatio: Float,
+    val ampScale: Float,
+    val phaseOffset: Float,
+    val verticalBiasRatio: Float,
+    val harmonicCosine: Boolean,
+)
+
+internal val HERO_WAVE_SPECS: List<HeroWaveRibbonSpec> = listOf(
+    // Forward-flowing ribbon (left -> right): lead silk crest + 2 braided companions.
+    HeroWaveRibbonSpec(1f, HERO_WAVE_FORWARD_SEC, 1.35f, 2.45f, 1.35f, 0.96f, 0.25f, -0.02f, false),
+    HeroWaveRibbonSpec(1f, HERO_WAVE_FORWARD_SEC, 1.35f, 2.45f, 1.35f, 0.72f, 0.85f, -0.10f, false),
+    HeroWaveRibbonSpec(1f, HERO_WAVE_FORWARD_SEC, 1.35f, 2.45f, 1.35f, 0.50f, 1.48f, 0.11f, false),
+    // Counter-flowing ribbon (right -> left): lead silk crest + 2 braided companions.
+    HeroWaveRibbonSpec(-1f, HERO_WAVE_COUNTER_SEC, 1.20f, 2.15f, 0.82f, 0.88f, 2.20f, 0.03f, true),
+    HeroWaveRibbonSpec(-1f, HERO_WAVE_COUNTER_SEC, 1.20f, 2.15f, 0.82f, 0.66f, 2.85f, 0.12f, true),
+    HeroWaveRibbonSpec(-1f, HERO_WAVE_COUNTER_SEC, 1.20f, 2.15f, 0.82f, 0.44f, 3.50f, -0.11f, true),
+)
+
+internal fun heroWaveEnvelope(u: Float): Float = 0.28f + 0.72f * sin(u.coerceIn(0f, 1f) * PI).toFloat()
+
+internal fun evaluateHeroWaveY(
+    u: Float,
+    elapsedSec: Double,
+    centerY: Float,
+    baseAmp: Float,
+    spec: HeroWaveRibbonSpec,
+): Float =
+    evaluateHeroWaveYWithEnv(
+        u = u,
+        env = heroWaveEnvelope(u),
+        elapsedSec = elapsedSec,
+        centerY = centerY,
+        baseAmp = baseAmp,
+        spec = spec,
+    )
+
+private fun evaluateHeroWaveYWithEnv(
+    u: Float,
+    env: Float,
+    elapsedSec: Double,
+    centerY: Float,
+    baseAmp: Float,
+    spec: HeroWaveRibbonSpec,
+): Float {
+    val twoPi = 2.0 * PI
+    val dir = spec.direction.toDouble()
+    val primaryPhase = ((elapsedSec / spec.periodSec) * twoPi) % twoPi
+    val harmonicPhase = ((elapsedSec / spec.periodSec) * spec.harmonicSpeedRatio * twoPi) % twoPi
+    val primaryAngle = u * twoPi * spec.primaryCycles - dir * primaryPhase + spec.phaseOffset
+    val harmonicAngle =
+        u * twoPi * spec.harmonicCycles -
+            dir * harmonicPhase +
+            spec.phaseOffset * 1.25 +
+            0.85
+    val primary = sin(primaryAngle).toFloat()
+    val harmonic = (if (spec.harmonicCosine) cos(harmonicAngle) else sin(harmonicAngle)).toFloat()
+    val wave = 0.68f * primary + 0.32f * harmonic
+    return centerY + env * baseAmp * (spec.verticalBiasRatio + spec.ampScale * wave)
+}
+
+private class SingleEntryBitmapCache<K> {
+    private var key: K? = null
+    private var bitmap: ImageBitmap? = null
+
+    @Synchronized
+    fun getOrCreate(cacheKey: K, create: () -> ImageBitmap): ImageBitmap {
+        if (key == cacheKey) bitmap?.let { return it }
+        val created = create()
+        key = cacheKey
+        bitmap = created
+        return created
+    }
+}
+
+private data class HeroBackdropKey(val widthPx: Int, val heightPx: Int)
+private data class HeroDialBitmapKey(
+    val widthPx: Int,
+    val heightPx: Int,
+    val densityBits: Int,
+    val flag: Boolean,
+)
+
+private val heroBackdropCache = SingleEntryBitmapCache<HeroBackdropKey>()
+private val heroGlowCache = SingleEntryBitmapCache<HeroDialBitmapKey>()
+private val heroDialBaseCache = SingleEntryBitmapCache<HeroDialBitmapKey>()
+private val heroRingCache = SingleEntryBitmapCache<HeroDialBitmapKey>()
 
 /**
- * Static hero backdrop: a deep indigo→violet mesh that fades out at the bottom.
- * Recorded once per size into its own layer, so animated siblings never redraw it.
+ * Static hero backdrop: a deep indigo→violet mesh faded to transparent at the bottom.
+ * Pre-rendered once into a downscaled GPU texture (with the DstIn fade baked in) so
+ * scrolling and hero motion never allocate an offscreen FBO or rerun gradient shaders.
  */
 @Composable
 private fun HomeHeroBackdrop(modifier: Modifier) {
     Spacer(
-        modifier
-            .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-            .drawWithCache {
-                val w = size.width
-                val h = size.height
-                val base = Brush.verticalGradient(
-                    0f to HomeHero.Deep,
-                    0.45f to HomeHero.Indigo,
-                    1f to HomeHero.Indigo,
-                )
-                val purpleBlob = Brush.radialGradient(
-                    listOf(HomeHero.Purple.copy(.85f), HomeHero.Purple.copy(.0f)),
-                    Offset(w * .92f, h * .12f), w * .75f,
-                )
-                val blueBlob = Brush.radialGradient(
-                    listOf(HomeHero.Electric.copy(.55f), HomeHero.Electric.copy(.0f)),
-                    Offset(w * .05f, h * .55f), w * .7f,
-                )
-                val magentaBlob = Brush.radialGradient(
-                    listOf(HomeHero.Magenta.copy(.22f), HomeHero.Magenta.copy(.0f)),
-                    Offset(w * .75f, h * .78f), w * .5f,
-                )
-                val fade = Brush.verticalGradient(
-                    0f to Color.Black,
-                    0.72f to Color.Black,
-                    1f to Color.Transparent,
-                )
-                onDrawBehind {
+        modifier.drawWithCache {
+            val w = size.width.roundToInt()
+            val h = size.height.roundToInt()
+            if (w <= 0 || h <= 0) return@drawWithCache onDrawBehind {}
+            val bmp = heroBackdropCache.getOrCreate(HeroBackdropKey(w, h)) {
+                val scale = if (w > 420) 420f / w else 1f
+                val bw = (w * scale).roundToInt().coerceAtLeast(1)
+                val bh = (h * scale).roundToInt().coerceAtLeast(1)
+                val bitmap = ImageBitmap(bw, bh)
+                val canvas = androidx.compose.ui.graphics.Canvas(bitmap)
+                val drawSize = Size(bw.toFloat(), bh.toFloat())
+                CanvasDrawScope().draw(
+                    density = Density(density * scale, fontScale),
+                    layoutDirection = layoutDirection,
+                    canvas = canvas,
+                    size = drawSize,
+                ) {
+                    val base = Brush.verticalGradient(
+                        0f to HomeHero.Deep,
+                        0.45f to HomeHero.Indigo,
+                        1f to HomeHero.Indigo,
+                    )
+                    val purpleBlob = Brush.radialGradient(
+                        listOf(HomeHero.Purple.copy(.85f), HomeHero.Purple.copy(.0f)),
+                        Offset(drawSize.width * .92f, drawSize.height * .12f),
+                        drawSize.width * .75f,
+                    )
+                    val blueBlob = Brush.radialGradient(
+                        listOf(HomeHero.Electric.copy(.55f), HomeHero.Electric.copy(.0f)),
+                        Offset(drawSize.width * .05f, drawSize.height * .55f),
+                        drawSize.width * .7f,
+                    )
+                    val magentaBlob = Brush.radialGradient(
+                        listOf(HomeHero.Magenta.copy(.22f), HomeHero.Magenta.copy(.0f)),
+                        Offset(drawSize.width * .75f, drawSize.height * .78f),
+                        drawSize.width * .5f,
+                    )
+                    val fade = Brush.verticalGradient(
+                        0f to Color.Black,
+                        0.72f to Color.Black,
+                        1f to Color.Transparent,
+                    )
                     drawRect(base)
                     drawRect(purpleBlob)
                     drawRect(blueBlob)
                     drawRect(magentaBlob)
                     drawRect(fade, blendMode = BlendMode.DstIn)
                 }
+                bitmap.prepareToDraw()
+                bitmap
             }
+            val dstSize = IntSize(w, h)
+            onDrawBehind {
+                drawImage(
+                    image = bmp,
+                    dstSize = dstSize,
+                    filterQuality = FilterQuality.Medium,
+                )
+            }
+        }
     )
 }
 
@@ -411,6 +533,7 @@ fun Home(
     onToggleServerLock: (Boolean) -> Unit = {},
     killSwitchOn: Boolean? = false,
     onKillSwitch: () -> Unit = {},
+    isScrolling: () -> Boolean = { false },
 ) {
     val lang = LocalLang.current
     val node = p.current
@@ -499,7 +622,13 @@ fun Home(
                     Modifier.fillMaxWidth().height(portalSize),
                     contentAlignment = Alignment.Center,
                 ) {
-                    HeroDial(active, phase == Phase.STARTING, motion, Modifier.matchParentSize())
+                    HeroDial(
+                        active = active,
+                        starting = phase == Phase.STARTING,
+                        motion = motion,
+                        isScrolling = isScrolling,
+                        modifier = Modifier.matchParentSize(),
+                    )
                     Box(
                         Modifier.size(HomeDialMetrics.FACE_DIAMETER_DP.dp)
                             .clip(CircleShape)
@@ -938,7 +1067,7 @@ private fun HomeToolbarActions(
             Icon(
                 Icons.Outlined.MoreHoriz,
                 tr(lang, "More options"),
-                tint = if (!busy) palette.mutedGlyph else palette.mutedGlyph.copy(alpha = 0.45f),
+                tint = if (!busy) palette.mutedGlyph else palette.mutedGlyph.dimmed(0.45f),
                 modifier = Modifier.size(19.dp),
             )
         }
@@ -946,10 +1075,10 @@ private fun HomeToolbarActions(
             Box(
                 Modifier.size(34.dp)
                     .clip(CircleShape)
-                    .background(if (!busy) palette.qrFill else palette.qrFill.copy(alpha = 0.55f))
+                    .background(if (!busy) palette.qrFill else palette.qrFill.dimmed(0.55f))
                     .border(
                         1.dp,
-                        if (!busy) palette.qrBorder else palette.qrBorder.copy(alpha = 0.55f),
+                        if (!busy) palette.qrBorder else palette.qrBorder.dimmed(0.55f),
                         CircleShape,
                     ),
                 contentAlignment = Alignment.Center,
@@ -957,7 +1086,7 @@ private fun HomeToolbarActions(
                 Icon(
                     Icons.Outlined.QrCodeScanner,
                     tr(lang, "Scan QR code"),
-                    tint = if (!busy) palette.importGlyph else palette.importGlyph.copy(alpha = 0.45f),
+                    tint = if (!busy) palette.importGlyph else palette.importGlyph.dimmed(0.45f),
                     modifier = Modifier.size(19.dp),
                 )
             }
@@ -966,10 +1095,10 @@ private fun HomeToolbarActions(
             Box(
                 Modifier.size(34.dp)
                     .clip(CircleShape)
-                    .background(if (!busy) palette.plusFill else palette.plusFill.copy(alpha = 0.55f))
+                    .background(if (!busy) palette.plusFill else palette.plusFill.dimmed(0.55f))
                     .border(
                         1.dp,
-                        if (!busy) palette.plusBorder else palette.plusBorder.copy(alpha = 0.55f),
+                        if (!busy) palette.plusBorder else palette.plusBorder.dimmed(0.55f),
                         CircleShape,
                     ),
                 contentAlignment = Alignment.Center,
@@ -977,7 +1106,7 @@ private fun HomeToolbarActions(
                 Icon(
                     Icons.Outlined.Add,
                     tr(lang, "Paste from clipboard"),
-                    tint = if (!busy) palette.importGlyph else palette.importGlyph.copy(alpha = 0.45f),
+                    tint = if (!busy) palette.importGlyph else palette.importGlyph.dimmed(0.45f),
                     modifier = Modifier.size(19.dp),
                 )
             }
@@ -1028,125 +1157,314 @@ private fun ConnectingSpinner(connectingSince: Long?, modifier: Modifier = Modif
 }
 
 /**
- * Hero dial: three independent layers. Every layer records its drawing once per size/state;
- * motion only changes GPU layer properties (scaleY / scaleX / translationX / rotationZ) read in the draw phase, so
- * animating causes no recomposition, no relayout and no re-recording of paths.
+ * Hero dial: cached bitmap layers (ambient aura, dial base, glow ring) plus
+ * continuously flowing counter-harmonic silk aurora waves. A single frame-paced
+ * clock drives draw/layer state without recomposing, and pauses seamlessly while
+ * the Home LazyColumn is scrolling so scroll frames keep the full GPU budget.
  */
 @Composable
-private fun HeroDial(active: Boolean, starting: Boolean, motion: Boolean, modifier: Modifier = Modifier) {
-    val breath: State<Float>
-    val drift: State<Float>
-    val turn: State<Float>
-    if (motion) {
-        val transition = rememberInfiniteTransition(label = "hero")
-        breath = transition.animateFloat(
-            0.82f, 1.16f,
-            infiniteRepeatable(tween(HERO_WAVE_BREATH_MS, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-            label = "breath",
-        )
-        drift = transition.animateFloat(
-            -1f, 1f,
-            infiniteRepeatable(tween(HERO_WAVE_DRIFT_MS, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-            label = "drift",
-        )
-        turn = transition.animateFloat(
-            0f, 360f,
-            infiniteRepeatable(tween(HERO_RING_TURN_MS, easing = LinearEasing)),
-            label = "turn",
-        )
-    } else {
-        breath = remember { mutableFloatStateOf(1f) }
-        drift = remember { mutableFloatStateOf(0f) }
-        turn = remember { mutableFloatStateOf(0f) }
+private fun HeroDial(
+    active: Boolean,
+    starting: Boolean,
+    motion: Boolean,
+    isScrolling: () -> Boolean = { false },
+    modifier: Modifier = Modifier,
+) {
+    val elapsedSec = remember { mutableDoubleStateOf(0.0) }
+    val currentIsScrolling by rememberUpdatedState(isScrolling)
+    LaunchedEffect(motion) {
+        if (!motion) {
+            elapsedSec.doubleValue = 0.0
+            return@LaunchedEffect
+        }
+        snapshotFlow { currentIsScrolling() }.collectLatest { scrolling ->
+            if (scrolling) return@collectLatest
+            var lastFrameNanos = 0L
+            var lastPublishNanos = 0L
+            var accumSec = elapsedSec.doubleValue
+            while (true) {
+                withFrameNanos { frameNanos ->
+                    if (lastFrameNanos != 0L) {
+                        val dtSec = ((frameNanos - lastFrameNanos) / 1_000_000_000.0).coerceIn(0.0, 0.05)
+                        accumSec += dtSec
+                        if (lastPublishNanos == 0L || frameNanos - lastPublishNanos >= HERO_FRAME_INTERVAL_NS) {
+                            lastPublishNanos = frameNanos
+                            elapsedSec.doubleValue = accumSec
+                        }
+                    } else {
+                        lastPublishNanos = frameNanos
+                    }
+                    lastFrameNanos = frameNanos
+                }
+            }
+        }
     }
     Box(modifier, contentAlignment = Alignment.Center) {
-        HeroWaves(
-            active,
-            Modifier.matchParentSize().graphicsLayer {
-                scaleY = breath.value
-                translationX = drift.value * 6.dp.toPx()
-                scaleX = 1f + (breath.value - 1f) * 0.25f
-            },
+        HeroAmbientGlow(
+            active = active,
+            modifier =
+                Modifier.size(HomeDialMetrics.PORTAL_DP.dp).graphicsLayer {
+                    val pulse =
+                        if (motion) {
+                            ((sin((elapsedSec.doubleValue / HERO_GLOW_BREATH_SEC) * 2.0 * PI) + 1.0) * 0.5).toFloat()
+                        } else {
+                            0.5f
+                        }
+                    val scale = 0.96f + 0.08f * pulse
+                    scaleX = scale
+                    scaleY = scale
+                    alpha = 0.86f + 0.14f * pulse
+                },
         )
-        ConnectionDial(active, Modifier.matchParentSize())
+        HeroWaves(
+            active = active,
+            elapsedSec = { elapsedSec.doubleValue },
+            modifier = Modifier.matchParentSize(),
+        )
+        ConnectionDial(active, Modifier.size(HomeDialMetrics.PORTAL_DP.dp))
         HeroGlowRing(
-            starting,
-            Modifier.size(HomeDialMetrics.PORTAL_DP.dp).graphicsLayer { rotationZ = turn.value },
+            starting = starting,
+            modifier =
+                Modifier.size(HomeDialMetrics.PORTAL_DP.dp).graphicsLayer {
+                    rotationZ =
+                        if (motion) {
+                            (((elapsedSec.doubleValue / HERO_RING_TURN_SEC) * 360.0) % 360.0).toFloat()
+                        } else {
+                            0f
+                        }
+                },
         )
     }
 }
 
+/** Symmetric circular ambient aura behind the dial; cached as a downscaled GPU bitmap. */
 @Composable
-private fun HeroWaves(active: Boolean, modifier: Modifier) {
+private fun HeroAmbientGlow(active: Boolean, modifier: Modifier) {
     Spacer(
         modifier.drawWithCache {
-            val waveRef = size.minDimension * HomeDialMetrics.WAVE_REF_RATIO
-            val center = Offset(size.width / 2f, size.height / 2f)
-            val glowColor = if (active) HomeHero.Cyan else HomeHero.Purple
-            val surroundingGlow = Brush.radialGradient(
-                listOf(glowColor.copy(.45f), glowColor.copy(.12f), Color.Transparent),
-                center, waveRef * 2.4f,
-            )
-            val waveTint = Brush.horizontalGradient(
-                listOf(
-                    Color.Transparent,
-                    HomeHero.Magenta.copy(.55f),
-                    HomeHero.Purple.copy(.35f),
-                    HomeHero.Cyan.copy(.55f),
-                    Color.Transparent,
-                )
-            )
-            val waves = Path().apply {
-                for (strand in 0..11) {
-                    val j = strand / 11f
-                    for (i in 0..56) {
-                        val x = i * size.width / 56f
-                        val z = (x - center.x) / waveRef
-                        val bend = (.19f + .41f * j) * sin(z * 2.4f + .75f + j * 2.1f)
-                        val y = center.y + waveRef * (bend + (j - .5f) * .49f + .14f * cos(z * 4.6f - .75f))
-                        if (i == 0) moveTo(x, y) else lineTo(x, y)
-                    }
+            val w = size.width.roundToInt()
+            val h = size.height.roundToInt()
+            if (w <= 0 || h <= 0) return@drawWithCache onDrawBehind {}
+            val key = HeroDialBitmapKey(w, h, density.toRawBits(), active)
+            val bmp = heroGlowCache.getOrCreate(key) {
+                val maxDim = max(w, h)
+                val scale = if (maxDim > 220) 220f / maxDim else 1f
+                val bw = (w * scale).roundToInt().coerceAtLeast(1)
+                val bh = (h * scale).roundToInt().coerceAtLeast(1)
+                val bitmap = ImageBitmap(bw, bh)
+                val canvas = androidx.compose.ui.graphics.Canvas(bitmap)
+                val drawSize = Size(bw.toFloat(), bh.toFloat())
+                CanvasDrawScope().draw(
+                    density = Density(density * scale, fontScale),
+                    layoutDirection = layoutDirection,
+                    canvas = canvas,
+                    size = drawSize,
+                ) {
+                    val center = Offset(drawSize.width * 0.5f, drawSize.height * 0.5f)
+                    val radius = drawSize.minDimension * 0.5f
+                    val glow =
+                        if (active) {
+                            Brush.radialGradient(
+                                0f to HomeHero.Cyan.copy(alpha = 0.54f),
+                                0.42f to HomeHero.Electric.copy(alpha = 0.28f),
+                                0.76f to HomeHero.Cyan.copy(alpha = 0.08f),
+                                1f to HomeHero.Cyan.copy(alpha = 0f),
+                                center = center,
+                                radius = radius,
+                            )
+                        } else {
+                            Brush.radialGradient(
+                                0f to Color(0xff7d3ff5).copy(alpha = 0.50f),
+                                0.44f to HomeHero.Magenta.copy(alpha = 0.22f),
+                                0.78f to HomeHero.Electric.copy(alpha = 0.08f),
+                                1f to HomeHero.Electric.copy(alpha = 0f),
+                                center = center,
+                                radius = radius,
+                            )
+                        }
+                    drawCircle(glow, radius, center)
                 }
+                bitmap.prepareToDraw()
+                bitmap
             }
-            val waveStroke = Stroke(.8.dp.toPx())
+            val dstSize = IntSize(w, h)
             onDrawBehind {
-                drawCircle(surroundingGlow, waveRef * 2.4f)
-                drawPath(waves, waveTint, style = waveStroke)
+                drawImage(image = bmp, dstSize = dstSize, filterQuality = FilterQuality.Medium)
             }
         }
     )
 }
 
-/** Conic cyan→violet→magenta ring with a soft stroked glow; rotated by its layer. */
+/**
+ * Two counter-flowing luminous silk aurora ribbons that weave continuously behind the dial.
+ * Uses pre-allocated Path/Brush/envelope tables so drawing allocates zero objects per frame.
+ */
+@Composable
+private fun HeroWaves(active: Boolean, elapsedSec: () -> Double, modifier: Modifier) {
+    Spacer(
+        modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+            if (w <= 0f || h <= 0f) return@drawWithCache onDrawBehind {}
+            val centerY = h * 0.5f
+            val baseAmp = h * 0.255f
+            val sampleCount = HERO_WAVE_SAMPLES
+            val uTable = FloatArray(sampleCount + 1) { it.toFloat() / sampleCount }
+            val xTable = FloatArray(sampleCount + 1) { uTable[it] * w }
+            val envTable = FloatArray(sampleCount + 1) { heroWaveEnvelope(uTable[it]) }
+            val paths = Array(HERO_WAVE_SPECS.size) { Path() }
+
+            val forwardBrush =
+                if (active) {
+                    Brush.horizontalGradient(
+                        0.00f to HomeHero.Cyan.copy(alpha = 0f),
+                        0.12f to HomeHero.Cyan,
+                        0.38f to Color(0xffb5faff),
+                        0.64f to Color(0xff4e7bff),
+                        0.88f to HomeHero.Magenta,
+                        1.00f to HomeHero.Magenta.copy(alpha = 0f),
+                    )
+                } else {
+                    Brush.horizontalGradient(
+                        0.00f to Color(0xffff4fd8).copy(alpha = 0f),
+                        0.13f to Color(0xffff4fd8),
+                        0.40f to Color(0xffc45cff),
+                        0.66f to HomeHero.Cyan,
+                        0.88f to Color(0xff627bff),
+                        1.00f to Color(0xff627bff).copy(alpha = 0f),
+                    )
+                }
+            val counterBrush =
+                if (active) {
+                    Brush.horizontalGradient(
+                        0.00f to Color(0xff6e7bff).copy(alpha = 0f),
+                        0.12f to Color(0xff6e7bff),
+                        0.38f to HomeHero.Cyan,
+                        0.66f to Color(0xffccf9ff),
+                        0.88f to HomeHero.Cyan,
+                        1.00f to HomeHero.Cyan.copy(alpha = 0f),
+                    )
+                } else {
+                    Brush.horizontalGradient(
+                        0.00f to HomeHero.Cyan.copy(alpha = 0f),
+                        0.13f to HomeHero.Cyan,
+                        0.40f to Color(0xff7ceeff),
+                        0.66f to HomeHero.Magenta,
+                        0.88f to Color(0xff9b5cff),
+                        1.00f to Color(0xff9b5cff).copy(alpha = 0f),
+                    )
+                }
+
+            val glowWideA = Stroke(8.dp.toPx(), cap = StrokeCap.Round)
+            val glowMidA = Stroke(3.8.dp.toPx(), cap = StrokeCap.Round)
+            val coreA = Stroke(1.6.dp.toPx(), cap = StrokeCap.Round)
+            val companionMidA = Stroke(1.05.dp.toPx(), cap = StrokeCap.Round)
+            val companionFineA = Stroke(0.8.dp.toPx(), cap = StrokeCap.Round)
+
+            val glowWideB = Stroke(7.5.dp.toPx(), cap = StrokeCap.Round)
+            val glowMidB = Stroke(3.4.dp.toPx(), cap = StrokeCap.Round)
+            val coreB = Stroke(1.45.dp.toPx(), cap = StrokeCap.Round)
+            val companionMidB = Stroke(1.0.dp.toPx(), cap = StrokeCap.Round)
+            val companionFineB = Stroke(0.75.dp.toPx(), cap = StrokeCap.Round)
+
+            fun buildSmoothStrand(path: Path, spec: HeroWaveRibbonSpec, t: Double) {
+                path.rewind()
+                var prevX = xTable[0]
+                var prevY = evaluateHeroWaveYWithEnv(uTable[0], envTable[0], t, centerY, baseAmp, spec)
+                path.moveTo(prevX, prevY)
+                for (i in 1 until sampleCount) {
+                    val x = xTable[i]
+                    val y = evaluateHeroWaveYWithEnv(uTable[i], envTable[i], t, centerY, baseAmp, spec)
+                    path.quadraticTo(prevX, prevY, (prevX + x) * 0.5f, (prevY + y) * 0.5f)
+                    prevX = x
+                    prevY = y
+                }
+                val lastX = xTable[sampleCount]
+                val lastY =
+                    evaluateHeroWaveYWithEnv(
+                        uTable[sampleCount],
+                        envTable[sampleCount],
+                        t,
+                        centerY,
+                        baseAmp,
+                        spec,
+                    )
+                path.quadraticTo(prevX, prevY, lastX, lastY)
+            }
+
+            onDrawBehind {
+                val t = elapsedSec()
+                for (index in HERO_WAVE_SPECS.indices) {
+                    buildSmoothStrand(paths[index], HERO_WAVE_SPECS[index], t)
+                }
+                // Counter-flowing ribbon (back layer): luminous aura + braided filaments + lead crest.
+                drawPath(paths[3], counterBrush, alpha = if (active) 0.20f else 0.14f, style = glowWideB)
+                drawPath(paths[3], counterBrush, alpha = if (active) 0.32f else 0.24f, style = glowMidB)
+                drawPath(paths[5], counterBrush, alpha = if (active) 0.36f else 0.30f, style = companionFineB)
+                drawPath(paths[4], counterBrush, alpha = if (active) 0.58f else 0.50f, style = companionMidB)
+                drawPath(paths[3], counterBrush, alpha = if (active) 0.92f else 0.82f, style = coreB)
+
+                // Forward-flowing ribbon (front layer): luminous aura + braided filaments + lead crest.
+                drawPath(paths[0], forwardBrush, alpha = if (active) 0.22f else 0.16f, style = glowWideA)
+                drawPath(paths[0], forwardBrush, alpha = if (active) 0.36f else 0.28f, style = glowMidA)
+                drawPath(paths[2], forwardBrush, alpha = if (active) 0.40f else 0.34f, style = companionFineA)
+                drawPath(paths[1], forwardBrush, alpha = if (active) 0.64f else 0.56f, style = companionMidA)
+                drawPath(paths[0], forwardBrush, alpha = if (active) 0.96f else 0.90f, style = coreA)
+            }
+        }
+    )
+}
+
+/** Conic cyan→violet→magenta ring with a soft stroked glow; cached as a GPU bitmap and rotated. */
 @Composable
 private fun HeroGlowRing(starting: Boolean, modifier: Modifier) {
     Spacer(
         modifier.drawWithCache {
-            val unit = size.minDimension / HomeDialMetrics.PORTAL_DP
-            val center = Offset(size.width / 2f, size.height / 2f)
-            val ring = Brush.sweepGradient(
-                listOf(HomeHero.Cyan, HomeHero.Electric, HomeHero.Purple, HomeHero.Magenta, HomeHero.Cyan),
-                center,
-            )
-            val arcRadius = HomeDialMetrics.ARC_RADIUS_DP * unit
-            val arcTopLeft = center - Offset(arcRadius, arcRadius)
-            val arcSize = Size(arcRadius * 2f, arcRadius * 2f)
-            val glowWide = Stroke(9.dp.toPx(), cap = StrokeCap.Round)
-            val glowMid = Stroke(5.dp.toPx(), cap = StrokeCap.Round)
-            val core = Stroke(2.4.dp.toPx(), cap = StrokeCap.Round)
-            val thin = Stroke(1.2.dp.toPx(), cap = StrokeCap.Round)
-            val sweep = if (starting) 100f else 255f
+            val w = size.width.roundToInt()
+            val h = size.height.roundToInt()
+            if (w <= 0 || h <= 0) return@drawWithCache onDrawBehind {}
+            val key = HeroDialBitmapKey(w, h, density.toRawBits(), starting)
+            val bmp = heroRingCache.getOrCreate(key) {
+                val bitmap = ImageBitmap(w, h)
+                val canvas = androidx.compose.ui.graphics.Canvas(bitmap)
+                val drawSize = Size(w.toFloat(), h.toFloat())
+                CanvasDrawScope().draw(
+                    density = this,
+                    layoutDirection = layoutDirection,
+                    canvas = canvas,
+                    size = drawSize,
+                ) {
+                    val unit = drawSize.minDimension / HomeDialMetrics.PORTAL_DP
+                    val center = Offset(drawSize.width / 2f, drawSize.height / 2f)
+                    val ring = Brush.sweepGradient(
+                        listOf(HomeHero.Cyan, HomeHero.Electric, HomeHero.Purple, HomeHero.Magenta, HomeHero.Cyan),
+                        center,
+                    )
+                    val arcRadius = HomeDialMetrics.ARC_RADIUS_DP * unit
+                    val arcTopLeft = center - Offset(arcRadius, arcRadius)
+                    val arcSize = Size(arcRadius * 2f, arcRadius * 2f)
+                    val glowWide = Stroke(9.dp.toPx(), cap = StrokeCap.Round)
+                    val glowMid = Stroke(5.dp.toPx(), cap = StrokeCap.Round)
+                    val core = Stroke(2.4.dp.toPx(), cap = StrokeCap.Round)
+                    val thin = Stroke(1.2.dp.toPx(), cap = StrokeCap.Round)
+                    val sweep = if (starting) 100f else 255f
+                    drawArc(ring, 45f, sweep, false, arcTopLeft, arcSize, style = glowWide, alpha = .12f)
+                    drawArc(ring, 45f, sweep, false, arcTopLeft, arcSize, style = glowMid, alpha = .25f)
+                    drawArc(ring, 45f, sweep, false, arcTopLeft, arcSize, style = core)
+                    drawArc(ring, 320f, 58f, false, arcTopLeft, arcSize, style = thin, alpha = .85f)
+                }
+                bitmap.prepareToDraw()
+                bitmap
+            }
+            val dstSize = IntSize(w, h)
             onDrawBehind {
-                drawArc(ring, 45f, sweep, false, arcTopLeft, arcSize, style = glowWide, alpha = .12f)
-                drawArc(ring, 45f, sweep, false, arcTopLeft, arcSize, style = glowMid, alpha = .25f)
-                drawArc(ring, 45f, sweep, false, arcTopLeft, arcSize, style = core)
-                drawArc(ring, 320f, 58f, false, arcTopLeft, arcSize, style = thin, alpha = .85f)
+                drawImage(image = bmp, dstSize = dstSize, filterQuality = FilterQuality.Medium)
             }
         }
     )
 }
 
-/** Static dial base: rings, ticks and glass face. */
+/** Static dial base: rings, ticks and glass face; cached as a crisp GPU bitmap. */
 @Composable
 private fun ConnectionDial(active: Boolean, modifier: Modifier = Modifier) {
     val color = if (active) HomeHero.Cyan else Color(0xffb9a8ff)
@@ -1156,43 +1474,67 @@ private fun ConnectionDial(active: Boolean, modifier: Modifier = Modifier) {
 
     Spacer(
         modifier.drawWithCache {
-            val unit = size.minDimension / HomeDialMetrics.PORTAL_DP
-            val faceRadius = HomeDialMetrics.FACE_RADIUS_DP * unit
-            val center = Offset(size.width / 2f, size.height / 2f)
-            val majorMarks = Path()
-            val minorMarks = Path()
-            val tickInner = HomeDialMetrics.TICK_INNER_DP * unit
-            val tickMinorOuter = HomeDialMetrics.TICK_MINOR_OUTER_DP * unit
-            val tickMajorOuter = HomeDialMetrics.TICK_MAJOR_OUTER_DP * unit
-            for (i in 0 until 36) {
-                val angle = i * PI.toFloat() / 18f
-                val direction = Offset(cos(angle), sin(angle))
-                val major = i % 3 == 0
-                val mark = if (major) majorMarks else minorMarks
-                val start = center + direction * tickInner
-                val end = center + direction * if (major) tickMajorOuter else tickMinorOuter
-                mark.moveTo(start.x, start.y)
-                mark.lineTo(end.x, end.y)
-            }
-            val ringStroke = Stroke(1.dp.toPx())
-            val dialFill =
-                Brush.radialGradient(fill, center - Offset(faceRadius * .32f, faceRadius * .61f), faceRadius * 1.7f)
-            val dialRim = Brush.sweepGradient(listOf(HomeHero.Cyan, HomeHero.Magenta, HomeHero.Cyan), center)
-            val dialStroke = Stroke(1.4.dp.toPx())
-            val innerBevelRadius = faceRadius - HomeDialMetrics.INNER_BEVEL_INSET_DP * unit
-            onDrawBehind {
-                HomeDialMetrics.RING_RADII_DP.forEachIndexed { i, radiusDp ->
-                    drawCircle(
-                        color.copy(.26f - .06f * i),
-                        radiusDp * unit,
-                        style = ringStroke,
-                    )
+            val w = size.width.roundToInt()
+            val h = size.height.roundToInt()
+            if (w <= 0 || h <= 0) return@drawWithCache onDrawBehind {}
+            val key = HeroDialBitmapKey(w, h, density.toRawBits(), active)
+            val bmp = heroDialBaseCache.getOrCreate(key) {
+                val bitmap = ImageBitmap(w, h)
+                val canvas = androidx.compose.ui.graphics.Canvas(bitmap)
+                val drawSize = Size(w.toFloat(), h.toFloat())
+                CanvasDrawScope().draw(
+                    density = this,
+                    layoutDirection = layoutDirection,
+                    canvas = canvas,
+                    size = drawSize,
+                ) {
+                    val unit = drawSize.minDimension / HomeDialMetrics.PORTAL_DP
+                    val faceRadius = HomeDialMetrics.FACE_RADIUS_DP * unit
+                    val center = Offset(drawSize.width / 2f, drawSize.height / 2f)
+                    val majorMarks = Path()
+                    val minorMarks = Path()
+                    val tickInner = HomeDialMetrics.TICK_INNER_DP * unit
+                    val tickMinorOuter = HomeDialMetrics.TICK_MINOR_OUTER_DP * unit
+                    val tickMajorOuter = HomeDialMetrics.TICK_MAJOR_OUTER_DP * unit
+                    for (i in 0 until 36) {
+                        val angle = i * PI.toFloat() / 18f
+                        val direction = Offset(cos(angle), sin(angle))
+                        val major = i % 3 == 0
+                        val mark = if (major) majorMarks else minorMarks
+                        val start = center + direction * tickInner
+                        val end = center + direction * if (major) tickMajorOuter else tickMinorOuter
+                        mark.moveTo(start.x, start.y)
+                        mark.lineTo(end.x, end.y)
+                    }
+                    val ringStroke = Stroke(1.dp.toPx())
+                    val dialFill =
+                        Brush.radialGradient(
+                            fill,
+                            center - Offset(faceRadius * .32f, faceRadius * .61f),
+                            faceRadius * 1.7f,
+                        )
+                    val dialRim = Brush.sweepGradient(listOf(HomeHero.Cyan, HomeHero.Magenta, HomeHero.Cyan), center)
+                    val dialStroke = Stroke(1.4.dp.toPx())
+                    val innerBevelRadius = faceRadius - HomeDialMetrics.INNER_BEVEL_INSET_DP * unit
+                    HomeDialMetrics.RING_RADII_DP.forEachIndexed { i, radiusDp ->
+                        drawCircle(
+                            color.copy(.26f - .06f * i),
+                            radiusDp * unit,
+                            style = ringStroke,
+                        )
+                    }
+                    drawPath(majorMarks, color.copy(.7f), style = ringStroke)
+                    drawPath(minorMarks, ice.copy(.22f), style = ringStroke)
+                    drawCircle(dialFill, faceRadius)
+                    drawCircle(dialRim, faceRadius, style = dialStroke, alpha = .7f)
+                    drawCircle(ice.copy(.14f), innerBevelRadius, style = ringStroke)
                 }
-                drawPath(majorMarks, color.copy(.7f), style = ringStroke)
-                drawPath(minorMarks, ice.copy(.22f), style = ringStroke)
-                drawCircle(dialFill, faceRadius)
-                drawCircle(dialRim, faceRadius, style = dialStroke, alpha = .7f)
-                drawCircle(ice.copy(.14f), innerBevelRadius, style = ringStroke)
+                bitmap.prepareToDraw()
+                bitmap
+            }
+            val dstSize = IntSize(w, h)
+            onDrawBehind {
+                drawImage(image = bmp, dstSize = dstSize, filterQuality = FilterQuality.None)
             }
         }
     )

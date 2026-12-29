@@ -226,4 +226,59 @@ class HomeLayoutTest {
             assertTrue("dark accent $idx OFF contrast", contrastRatio(p.offContent, p.offFill) >= 4.5)
         }
     }
+
+    @Test
+    fun dimmedMultipliesExistingAlphaInsteadOfBrighteningTranslucentGlass() {
+        val glassQrFill = Color(0x1fffffff)
+        val glassPlusFill = Color(0x26ffffff)
+        val glassBorder = Color(0x3dffffff)
+        val opaqueFill = Color(0xffe8efff)
+
+        assertTrue("translucent QR fill must dim, not brighten", glassQrFill.dimmed(0.55f).alpha < glassQrFill.alpha)
+        assertTrue("translucent + fill must dim, not brighten", glassPlusFill.dimmed(0.55f).alpha < glassPlusFill.alpha)
+        assertTrue("translucent border must dim, not brighten", glassBorder.dimmed(0.55f).alpha < glassBorder.alpha)
+        assertEquals(glassQrFill.alpha * 0.55f, glassQrFill.dimmed(0.55f).alpha, 0.001f)
+        assertEquals(0.55f, opaqueFill.dimmed(0.55f).alpha, 0.001f)
+    }
+
+    @Test
+    fun heroWaveRibbonsStayInsidePortalBoundsAndFlowContinuouslyWithoutJumps() {
+        assertTrue(HERO_WAVE_SPECS.any { it.direction > 0f })
+        assertTrue(HERO_WAVE_SPECS.any { it.direction < 0f })
+        assertEquals(0.28f, heroWaveEnvelope(0f), 0.0001f)
+        assertEquals(1f, heroWaveEnvelope(0.5f), 0.0001f)
+        assertEquals(0.28f, heroWaveEnvelope(1f), 0.0001f)
+
+        val portalH = HomeDialMetrics.PORTAL_DP
+        val centerY = portalH * 0.5f
+        val baseAmp = portalH * 0.255f
+        val sampleUs = listOf(0f, 0.15f, 0.35f, 0.5f, 0.65f, 0.85f, 1f)
+        val dt = 0.02
+
+        HERO_WAVE_SPECS.forEachIndexed { idx, spec ->
+            var maxFrameJump = 0f
+            var moved = false
+            for (u in sampleUs) {
+                var prevY = evaluateHeroWaveY(u, 0.0, centerY, baseAmp, spec)
+                val initialY = prevY
+                var step = 1
+                while (step <= 1500) { // 30 seconds covers multiple full period wraps of both ribbons
+                    val t = step * dt
+                    val y = evaluateHeroWaveY(u, t, centerY, baseAmp, spec)
+                    assertTrue("strand $idx clipped top at u=$u t=$t: y=$y", y >= 16f)
+                    assertTrue("strand $idx clipped bottom at u=$u t=$t: y=$y", y <= portalH - 16f)
+                    val delta = kotlin.math.abs(y - prevY)
+                    if (delta > maxFrameJump) maxFrameJump = delta
+                    if (kotlin.math.abs(y - initialY) > 5f) moved = true
+                    prevY = y
+                    step++
+                }
+            }
+            assertTrue("strand $idx should animate smoothly over time", moved)
+            assertTrue(
+                "strand $idx had a discontinuous jump across period wrap: maxFrameJump=$maxFrameJump",
+                maxFrameJump < 2.5f,
+            )
+        }
+    }
 }

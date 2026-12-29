@@ -196,18 +196,56 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
     @Volatile private var activeRefreshCall: okhttp3.Call? = null
 
     /*
-     * Latest policy save waiting for the in-flight one. Autosave
-     * (Routing/Settings) fires while a previous save is still
-     * writing; change() used to drop that edit silently and the
-     * screen never retried, so routing edits and Reset could be
-     * lost. Queue coalesces to the newest policy only.
+     * Serializes all Vault mutations so quiet taps (server selection,
+     * Server lock toggle) never flash busy UI chrome while still
+     * guaranteeing ordered Vault writes before Tunnel.launch / reconnect.
      */
+    private var mutating: Boolean = false
     private var pendingPolicy: Pair<Policy, () -> Unit>? = null
+    private var pendingSelection: Triple<String, String, () -> Unit>? = null
+    private var pendingServerLock: Boolean? = null
+    private val pendingAfterWrite = mutableListOf<() -> Unit>()
 
-    private fun drainPendingPolicy() {
-        val pending = pendingPolicy ?: return
-        pendingPolicy = null
-        save(pending.first, pending.second)
+    /**
+     * Run [action] immediately when no Vault mutation is in flight, or
+     * right after any pending quiet write finishes persisting to Vault.
+     */
+    fun afterPendingWrite(action: () -> Unit) {
+        if (
+            !mutating &&
+                pendingSelection == null &&
+                pendingServerLock == null &&
+                pendingPolicy == null
+        ) {
+            action()
+        } else {
+            pendingAfterWrite += action
+        }
+    }
+
+    private fun drainPendingMutations() {
+        val nextSelection = pendingSelection
+        if (nextSelection != null) {
+            pendingSelection = null
+            select(nextSelection.first, nextSelection.second, nextSelection.third)
+            return
+        }
+        val nextLock = pendingServerLock
+        if (nextLock != null) {
+            pendingServerLock = null
+            setServerLock(nextLock)
+            return
+        }
+        val nextPolicy = pendingPolicy
+        if (nextPolicy != null) {
+            pendingPolicy = null
+            save(nextPolicy.first, nextPolicy.second)
+            return
+        }
+        while (!mutating && !state.value.busy && pendingAfterWrite.isNotEmpty()) {
+            val next = pendingAfterWrite.removeAt(0)
+            next()
+        }
     }
 
     /** True when editing [id] changes the live chain's hops. */
@@ -525,15 +563,23 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
         transform: (Profile) -> Pair<Profile, String?>,
         after: (() -> Unit)? = null,
         allowConnected: Boolean = false,
+        showBusy: Boolean = true,
     ) {
         val old = state.value
         if (old.locked || old.loading || old.busy) return
+        if (mutating) {
+            if (showBusy) {
+                afterPendingWrite { change(error, transform, after, allowConnected, showBusy) }
+            }
+            return
+        }
         if (old.testing) stopTesting(summarize = false)
         if (!allowConnected && Tunnel.live.value.phase != Phase.OFF) {
             message("Disconnect before changing this setting.")
             return
         }
-        state.update { it.copy(busy = true) }
+        mutating = true
+        if (showBusy) state.update { it.copy(busy = true) }
         viewModelScope.launch {
             try {
                 val (p, note, serverLabels) =
@@ -556,7 +602,7 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
                     it.copy(
                         profile = p,
                         serverLabels = serverLabels,
-                        busy = false,
+                        busy = if (showBusy) false else it.busy,
                         message = note,
                         ping = nextPing,
                         allPingProgress =
@@ -569,15 +615,19 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
                 }
                 after?.invoke()
             } catch (e: ImportError) {
-                state.update { it.copy(busy = false, message = e.message) }
+                state.update { it.copy(busy = if (showBusy) false else it.busy, message = e.message) }
             } catch (_: LinkageError) {
                 state.update {
-                    it.copy(busy = false, message = "The native library is missing for this CPU.")
+                    it.copy(
+                        busy = if (showBusy) false else it.busy,
+                        message = "The native library is missing for this CPU.",
+                    )
                 }
             } catch (_: Exception) {
-                state.update { it.copy(busy = false, message = error) }
+                state.update { it.copy(busy = if (showBusy) false else it.busy, message = error) }
             } finally {
-                drainPendingPolicy()
+                mutating = false
+                drainPendingMutations()
             }
         }
     }
@@ -621,7 +671,7 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
          * language and other non-tunnel changes apply live, and a
          * tunnel-affecting change reconnects seamlessly by itself.
          */
-        if (state.value.busy) {
+        if (state.value.busy || mutating) {
             // Coalesce: only the newest autosave/reset is kept, and
             // it runs right after the in-flight save finishes.
             pendingPolicy = policy to after
@@ -652,6 +702,8 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
      * or in-flight automatic switch.
      */
     fun setServerLock(enabled: Boolean) {
+        val old = state.value
+        if (old.locked || old.loading || old.busy) return
         failoverProbeJob?.cancel()
         val cancelledPending =
             if (enabled) Tunnel.cancelPendingAutoSwitchAndLock(app)
@@ -659,28 +711,53 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
                 Tunnel.autoSwitchGuard.setServerLock(false)
                 false
             }
+        if (mutating) {
+            pendingServerLock = enabled
+            if (enabled && cancelledPending) message("Server lock on · Automatic switch cancelled.")
+            return
+        }
         val note = if (enabled && cancelledPending) "Server lock on · Automatic switch cancelled." else null
         change(
             "Could not save Server lock setting.",
             { p -> p.copy(policy = p.policy.copy(serverLock = enabled)) to note },
             allowConnected = true,
+            showBusy = false,
         )
     }
 
     fun select(sourceId: String, id: String, after: () -> Unit) {
+        val old = state.value
+        if (old.locked || old.loading || old.busy) return
+        val live = Tunnel.live.value
+        val phase = live.phase
+        val alreadySelected =
+            pendingSelection == null &&
+                !mutating &&
+                old.profile.isSelectedRow(sourceId, id) &&
+                (phase == Phase.OFF ||
+                    (live.id == id && (live.sourceId.isBlank() || live.sourceId == sourceId)))
+        if (alreadySelected) {
+            after()
+            return
+        }
         failoverProbeJob?.cancel()
         Tunnel.autoSwitchGuard.cancelAll()
         Tunnel.autoSwitchedRef.value = null
-        val phase = Tunnel.live.value.phase
+        if (mutating) {
+            pendingSelection = Triple(sourceId, id, after)
+            return
+        }
         val wasConnected = phase == Phase.ON || phase == Phase.STARTING
         change(
             "Could not save your selection.",
             { p -> p.copy(selected = id, selectedSourceId = sourceId) to null },
             {
                 after()
-                if (wasConnected) Tunnel.reconnect(app, StopReason.RECONNECT_SERVER_SWITCH)
+                if (wasConnected && pendingSelection == null)
+                    Tunnel.reconnect(app, StopReason.RECONNECT_SERVER_SWITCH)
             },
             allowConnected = true,
+            showBusy = false,
         )
     }
 
@@ -1324,6 +1401,10 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
         if (targets.isEmpty()) return
         val old = state.value
         if (old.locked || old.loading || old.busy) return
+        if (mutating) {
+            afterPendingWrite { refresh(sources, silent) }
+            return
+        }
         if (!silent && old.testing) stopTesting(summarize = false)
         if (!silent) {
             state.update {
@@ -1661,12 +1742,20 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
 
     fun measureSource(source: Source) {
         if (state.value.busy || source.nodes.isEmpty()) return
+        if (mutating) {
+            afterPendingWrite { measureSource(source) }
+            return
+        }
         if (state.value.testing) stopTesting(summarize = false)
         measureTargets(source.nodes.map { source.id to it }, all = false, sourceId = source.id)
     }
 
     fun measureAll(sources: List<Source>) {
         if (state.value.busy) return
+        if (mutating) {
+            afterPendingWrite { measureAll(sources) }
+            return
+        }
         val targets = sources.flatMap { s -> s.nodes.map { s.id to it } }
         if (targets.isEmpty()) return
         if (state.value.testing) stopTesting(summarize = false)
@@ -1675,6 +1764,10 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
 
     fun measureNode(sourceId: String, node: Node) {
         if (state.value.busy) return
+        if (mutating) {
+            afterPendingWrite { measureNode(sourceId, node) }
+            return
+        }
         measureTargets(listOf(sourceId to node), all = false, sourceId = null)
     }
 
@@ -1895,6 +1988,10 @@ class VeloceModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        pendingPolicy = null
+        pendingSelection = null
+        pendingServerLock = null
+        pendingAfterWrite.clear()
         failoverProbeJob?.cancel()
         activeRefreshCall?.cancel()
         refreshJob?.cancel()

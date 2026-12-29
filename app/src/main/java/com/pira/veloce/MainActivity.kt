@@ -213,7 +213,17 @@ fun Veloce(vm: VeloceModel) {
     var quickScanning by remember { mutableStateOf(false) }
     var httpImportPrompt by remember { mutableStateOf<Incoming?>(null) }
     var permissionPending by remember { mutableStateOf(false) }
+    var launchQueued by remember { mutableStateOf(false) }
     var consentLaunchedAt by remember { mutableLongStateOf(0L) }
+    fun launchTunnel() {
+        if (launchQueued) return
+        launchQueued = true
+        val appContext = c.applicationContext
+        vm.afterPendingWrite {
+            launchQueued = false
+            Tunnel.launch(appContext)
+        }
+    }
     val consent =
         rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
             permissionPending = false
@@ -221,7 +231,7 @@ fun Veloce(vm: VeloceModel) {
                 it.resultCode == android.app.Activity.RESULT_OK &&
                     runCatching { VpnService.prepare(c) == null }.getOrDefault(false)
             when {
-                ok -> Tunnel.launch(c)
+                ok -> launchTunnel()
                 shouldTreatConsentAsBlockedByOtherVpn(
                     resultOk = it.resultCode == android.app.Activity.RESULT_OK,
                     elapsedMs = SystemClock.elapsedRealtime() - consentLaunchedAt,
@@ -237,7 +247,7 @@ fun Veloce(vm: VeloceModel) {
         // Proxy mode creates no TUN and needs no VPN permission.
         if (ui.profile.policy.serviceMode == "proxy") {
             permissionPending = false
-            Tunnel.launch(c)
+            launchTunnel()
             return
         }
         val prepareResult = runCatching { VpnService.prepare(c) }
@@ -249,7 +259,7 @@ fun Veloce(vm: VeloceModel) {
         val intent = prepareResult.getOrNull()
         if (intent == null) {
             permissionPending = false
-            Tunnel.launch(c)
+            launchTunnel()
         } else {
             consentLaunchedAt = SystemClock.elapsedRealtime()
             runCatching { consent.launch(intent) }.onFailure {
@@ -288,7 +298,7 @@ fun Veloce(vm: VeloceModel) {
             afterNotification()
         }
     fun connect() {
-        if (permissionPending || ui.busy) return
+        if (permissionPending || launchQueued || ui.busy) return
         if (ui.testing) vm.stopTesting()
         permissionPending = true
         if (
@@ -613,6 +623,7 @@ fun Veloce(vm: VeloceModel) {
                                             killSwitchOn = killSwitchOn,
                                             onKillSwitch = { killSwitchPrompt = true },
                                             connectingSince = connectingSince,
+                                            isScrolling = { homeList.isScrollInProgress },
                                             ping = connectedEntry?.let { (source, node) ->
                                                 ui.ping[pingKey(source.id, node.id)]
                                             },

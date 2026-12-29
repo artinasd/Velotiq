@@ -40,7 +40,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -1390,6 +1389,7 @@ private fun PingProgressBar(
     }
 }
 
+@Immutable
 private data class ServerListPalette(
     val cardOutline: Color,
     val headerDivider: Color,
@@ -1397,14 +1397,14 @@ private data class ServerListPalette(
     val detail: Color,
     val secondary: Color,
     val separator: Color,
-    val headerStops: Array<Pair<Float, Color>>,
+    val headerStops: List<Pair<Float, Color>>,
     val toolbarPillBorder: Color,
     val toolbarPillDivider: Color,
     val toolbarPillTop: Color,
     val toolbarPillBottom: Color,
     val toolbarPillHighlight: Color,
     val selectedEdge: Color,
-    val selectedStops: Array<Pair<Float, Color>>,
+    val selectedStops: List<Pair<Float, Color>>,
     val selectedLabel: Color,
     val fast: Color,
     val moderate: Color,
@@ -1432,13 +1432,13 @@ private fun serverListPalette(): ServerListPalette {
             separator = if (!isDark) Color(0xff8b97ab) else Mist.copy(alpha = 0.65f),
             headerStops =
                 if (isDefaultLightBlue)
-                    arrayOf(
+                    listOf(
                         0.08f to Color(0xfffcfdff),
                         0.54f to Color(0xfff8faff),
                         1f to Color(0xfff0f4fd),
                     )
                 else
-                    arrayOf(
+                    listOf(
                         0.08f to Panel,
                         0.54f to accent.copy(alpha = if (isDark) 0.035f else 0.025f).compositeOver(Panel),
                         1f to accent.copy(alpha = if (isDark) 0.08f else 0.06f).compositeOver(Panel),
@@ -1476,13 +1476,13 @@ private fun serverListPalette(): ServerListPalette {
                 },
             selectedStops =
                 if (isDefaultLightBlue)
-                    arrayOf(
+                    listOf(
                         0f to Color(0xffebf1ff),
                         0.64f to Color(0xfff1f5ff),
                         1f to Color(0xfff6f8fe),
                     )
                 else
-                    arrayOf(
+                    listOf(
                         0f to accent.copy(alpha = if (isDark) 0.16f else 0.10f).compositeOver(Panel),
                         0.64f to accent.copy(alpha = if (isDark) 0.10f else 0.06f).compositeOver(Panel),
                         1f to accent.copy(alpha = if (isDark) 0.05f else 0.03f).compositeOver(Panel),
@@ -1529,7 +1529,7 @@ private fun serverListPalette(): ServerListPalette {
 private fun cssLinearGradient(
     angleDeg: Float,
     size: Size,
-    vararg colorStops: Pair<Float, Color>,
+    colorStops: List<Pair<Float, Color>>,
 ): Brush {
     val rad = Math.toRadians(angleDeg.toDouble())
     val dx = sin(rad).toFloat()
@@ -1538,7 +1538,7 @@ private fun cssLinearGradient(
     val center = Offset(size.width / 2f, size.height / 2f)
     val delta = Offset(dx * halfLength, dy * halfLength)
     return Brush.linearGradient(
-        colorStops = colorStops,
+        colorStops = colorStops.toTypedArray(),
         start = center - delta,
         end = center + delta,
     )
@@ -1551,58 +1551,68 @@ private fun Modifier.subscriptionCardBorder(
     outline: Color,
     radius: Dp = 18.dp,
     bottomDivider: Color? = null,
-): Modifier = drawWithContent {
-    drawContent()
+): Modifier = drawWithCache {
     val strokePx = 1.dp.toPx()
     val half = strokePx / 2f
     val r = radius.toPx()
     val w = size.width
     val h = size.height
     val stroke = Stroke(width = strokePx, cap = StrokeCap.Butt)
-    when (part) {
-        CardBorderPart.FULL ->
-            drawRoundRect(
-                color = outline,
-                topLeft = Offset(half, half),
-                size = Size(w - strokePx, h - strokePx),
-                cornerRadius = CornerRadius(r - half, r - half),
-                style = stroke,
-            )
-        CardBorderPart.TOP -> {
-            val cr = (r - half).coerceAtLeast(0f)
-            val path = Path().apply {
-                moveTo(half, h)
-                lineTo(half, half + cr)
-                arcTo(Rect(half, half, half + cr * 2f, half + cr * 2f), 180f, 90f, false)
-                lineTo(w - half - cr, half)
-                arcTo(Rect(w - half - cr * 2f, half, w - half, half + cr * 2f), 270f, 90f, false)
-                lineTo(w - half, h)
-            }
-            drawPath(path, outline, style = stroke)
-            if (bottomDivider != null) {
-                drawLine(
-                    color = bottomDivider,
-                    start = Offset(strokePx, h - half),
-                    end = Offset(w - strokePx, h - half),
-                    strokeWidth = strokePx,
+    val cr = (r - half).coerceAtLeast(0f)
+    val cachedPath =
+        when (part) {
+            CardBorderPart.TOP ->
+                Path().apply {
+                    moveTo(half, h)
+                    lineTo(half, half + cr)
+                    arcTo(Rect(half, half, half + cr * 2f, half + cr * 2f), 180f, 90f, false)
+                    lineTo(w - half - cr, half)
+                    arcTo(Rect(w - half - cr * 2f, half, w - half, half + cr * 2f), 270f, 90f, false)
+                    lineTo(w - half, h)
+                }
+            CardBorderPart.BOTTOM ->
+                Path().apply {
+                    moveTo(half, 0f)
+                    lineTo(half, h - half - cr)
+                    arcTo(Rect(half, h - half - cr * 2f, half + cr * 2f, h - half), 180f, -90f, false)
+                    lineTo(w - half - cr, h - half)
+                    arcTo(Rect(w - half - cr * 2f, h - half - cr * 2f, w - half, h - half), 90f, -90f, false)
+                    lineTo(w - half, 0f)
+                }
+            else -> null
+        }
+    val fullTopLeft = Offset(half, half)
+    val fullSize = Size((w - strokePx).coerceAtLeast(0f), (h - strokePx).coerceAtLeast(0f))
+    val fullCorner = CornerRadius(cr, cr)
+    onDrawWithContent {
+        drawContent()
+        when (part) {
+            CardBorderPart.FULL ->
+                drawRoundRect(
+                    color = outline,
+                    topLeft = fullTopLeft,
+                    size = fullSize,
+                    cornerRadius = fullCorner,
+                    style = stroke,
                 )
+            CardBorderPart.TOP -> {
+                if (cachedPath != null) drawPath(cachedPath, outline, style = stroke)
+                if (bottomDivider != null) {
+                    drawLine(
+                        color = bottomDivider,
+                        start = Offset(strokePx, h - half),
+                        end = Offset(w - strokePx, h - half),
+                        strokeWidth = strokePx,
+                    )
+                }
             }
-        }
-        CardBorderPart.MIDDLE -> {
-            drawLine(outline, Offset(half, 0f), Offset(half, h), strokeWidth = strokePx)
-            drawLine(outline, Offset(w - half, 0f), Offset(w - half, h), strokeWidth = strokePx)
-        }
-        CardBorderPart.BOTTOM -> {
-            val cr = (r - half).coerceAtLeast(0f)
-            val path = Path().apply {
-                moveTo(half, 0f)
-                lineTo(half, h - half - cr)
-                arcTo(Rect(half, h - half - cr * 2f, half + cr * 2f, h - half), 180f, -90f, false)
-                lineTo(w - half - cr, h - half)
-                arcTo(Rect(w - half - cr * 2f, h - half - cr * 2f, w - half, h - half), 90f, -90f, false)
-                lineTo(w - half, 0f)
+            CardBorderPart.MIDDLE -> {
+                drawLine(outline, Offset(half, 0f), Offset(half, h), strokeWidth = strokePx)
+                drawLine(outline, Offset(w - half, 0f), Offset(w - half, h), strokeWidth = strokePx)
             }
-            drawPath(path, outline, style = stroke)
+            CardBorderPart.BOTTOM -> {
+                if (cachedPath != null) drawPath(cachedPath, outline, style = stroke)
+            }
         }
     }
 }
@@ -1647,7 +1657,7 @@ private fun SubscriptionHeader(
             .padding(start = 14.dp, end = 14.dp, top = 8.dp)
             .clip(shape)
             .drawWithCache {
-                val bg = cssLinearGradient(120f, size, *palette.headerStops)
+                val bg = cssLinearGradient(120f, size, palette.headerStops)
                 onDrawBehind { drawRect(bg) }
             }
             .subscriptionCardBorder(
@@ -1700,7 +1710,7 @@ private fun SubscriptionHeader(
             Row(Modifier.height(48.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (canTest || hasUrl) {
                     Row(
-                        Modifier.drawBehind {
+                        Modifier.drawWithCache {
                             val insetX = 5.dp.toPx()
                             val insetY = 9.dp.toPx()
                             val strokePx = 1.dp.toPx()
@@ -1709,7 +1719,9 @@ private fun SubscriptionHeader(
                             val pillTop = insetY
                             val pillW = (size.width - insetX * 2f).coerceAtLeast(0f)
                             val pillH = (size.height - insetY * 2f).coerceAtLeast(0f)
-                            val cr = CornerRadius(10.dp.toPx())
+                            val radiusPx = 10.dp.toPx()
+                            val cr = CornerRadius(radiusPx)
+                            val borderCr = CornerRadius((radiusPx - half).coerceAtLeast(0f))
                             val cx = size.width / 2f
                             val pillFill =
                                 Brush.verticalGradient(
@@ -1717,66 +1729,74 @@ private fun SubscriptionHeader(
                                     startY = pillTop,
                                     endY = pillTop + pillH,
                                 )
-                            drawRoundRect(
-                                brush = pillFill,
-                                topLeft = Offset(pillLeft, pillTop),
-                                size = Size(pillW, pillH),
-                                cornerRadius = cr,
-                            )
-                            if (sourceTesting && canTest) {
-                                val pillPath = Path().apply {
-                                    addRoundRect(
-                                        androidx.compose.ui.geometry.RoundRect(
-                                            left = pillLeft,
-                                            top = pillTop,
-                                            right = pillLeft + pillW,
-                                            bottom = pillTop + pillH,
-                                            cornerRadius = cr,
-                                        )
-                                    )
-                                }
-                                clipPath(pillPath) {
-                                    if (hasUrl) {
-                                        val isRtl = layoutDirection == LayoutDirection.Rtl
-                                        val activeLeft = if (isRtl) cx else pillLeft
-                                        val activeW =
-                                            (if (isRtl) pillLeft + pillW - cx else cx - pillLeft)
-                                                .coerceAtLeast(0f)
-                                        drawRect(
-                                            color = palette.stopActiveBg,
-                                            topLeft = Offset(activeLeft, pillTop),
-                                            size = Size(activeW, pillH),
-                                        )
-                                    } else {
-                                        drawRect(
-                                            color = palette.stopActiveBg,
-                                            topLeft = Offset(pillLeft, pillTop),
-                                            size = Size(pillW, pillH),
+                            val pillPath =
+                                if (sourceTesting && canTest) {
+                                    Path().apply {
+                                        addRoundRect(
+                                            androidx.compose.ui.geometry.RoundRect(
+                                                left = pillLeft,
+                                                top = pillTop,
+                                                right = pillLeft + pillW,
+                                                bottom = pillTop + pillH,
+                                                cornerRadius = cr,
+                                            )
                                         )
                                     }
+                                } else null
+                            val borderStroke = Stroke(strokePx)
+                            val highlightStart = Offset(pillLeft + radiusPx, pillTop + strokePx)
+                            val highlightEnd = Offset(pillLeft + pillW - radiusPx, pillTop + strokePx)
+                            val divInsetY = 17.dp.toPx()
+                            onDrawBehind {
+                                drawRoundRect(
+                                    brush = pillFill,
+                                    topLeft = Offset(pillLeft, pillTop),
+                                    size = Size(pillW, pillH),
+                                    cornerRadius = cr,
+                                )
+                                if (pillPath != null) {
+                                    clipPath(pillPath) {
+                                        if (hasUrl) {
+                                            val isRtl = layoutDirection == LayoutDirection.Rtl
+                                            val activeLeft = if (isRtl) cx else pillLeft
+                                            val activeW =
+                                                (if (isRtl) pillLeft + pillW - cx else cx - pillLeft)
+                                                    .coerceAtLeast(0f)
+                                            drawRect(
+                                                color = palette.stopActiveBg,
+                                                topLeft = Offset(activeLeft, pillTop),
+                                                size = Size(activeW, pillH),
+                                            )
+                                        } else {
+                                            drawRect(
+                                                color = palette.stopActiveBg,
+                                                topLeft = Offset(pillLeft, pillTop),
+                                                size = Size(pillW, pillH),
+                                            )
+                                        }
+                                    }
                                 }
-                            }
-                            drawLine(
-                                color = palette.toolbarPillHighlight,
-                                start = Offset(pillLeft + 10.dp.toPx(), pillTop + strokePx),
-                                end = Offset(pillLeft + pillW - 10.dp.toPx(), pillTop + strokePx),
-                                strokeWidth = strokePx,
-                            )
-                            drawRoundRect(
-                                color = palette.toolbarPillBorder,
-                                topLeft = Offset(pillLeft + half, pillTop + half),
-                                size = Size((pillW - strokePx).coerceAtLeast(0f), (pillH - strokePx).coerceAtLeast(0f)),
-                                cornerRadius = CornerRadius(10.dp.toPx() - half),
-                                style = Stroke(strokePx),
-                            )
-                            if (canTest && hasUrl) {
-                                val divInsetY = 17.dp.toPx()
                                 drawLine(
-                                    color = palette.toolbarPillDivider,
-                                    start = Offset(cx, divInsetY),
-                                    end = Offset(cx, size.height - divInsetY),
+                                    color = palette.toolbarPillHighlight,
+                                    start = highlightStart,
+                                    end = highlightEnd,
                                     strokeWidth = strokePx,
                                 )
+                                drawRoundRect(
+                                    color = palette.toolbarPillBorder,
+                                    topLeft = Offset(pillLeft + half, pillTop + half),
+                                    size = Size((pillW - strokePx).coerceAtLeast(0f), (pillH - strokePx).coerceAtLeast(0f)),
+                                    cornerRadius = borderCr,
+                                    style = borderStroke,
+                                )
+                                if (canTest && hasUrl) {
+                                    drawLine(
+                                        color = palette.toolbarPillDivider,
+                                        start = Offset(cx, divInsetY),
+                                        end = Offset(cx, size.height - divInsetY),
+                                        strokeWidth = strokePx,
+                                    )
+                                }
                             }
                         },
                         verticalAlignment = Alignment.CenterVertically,
@@ -1844,8 +1864,6 @@ private fun ServerActions(
     }
 }
 
-private val PingPillShape = RoundedCornerShape(percent = 50)
-
 internal fun isProvenUnavailablePing(canTest: Boolean, delay: Delay?): Boolean =
     canTest &&
         delay != null &&
@@ -1895,39 +1913,45 @@ private fun ServerRow(
             Modifier.fillMaxWidth()
                 .then(
                     if (isSelected) {
-                        Modifier.drawBehind {
+                        Modifier.drawWithCache {
                             val insetX = 4.dp.toPx()
                             val insetY = 3.dp.toPx()
                             val strokePx = 1.dp.toPx()
                             val half = strokePx / 2f
                             val cardW = (size.width - insetX * 2f).coerceAtLeast(0f)
                             val cardH = (size.height - insetY * 2f).coerceAtLeast(0f)
-                            val cr = CornerRadius(9.dp.toPx())
-                            val fill = cssLinearGradient(100f, Size(cardW, cardH), *palette.selectedStops)
-                            drawRoundRect(
-                                brush = fill,
-                                topLeft = Offset(insetX, insetY),
-                                size = Size(cardW, cardH),
-                                cornerRadius = cr,
-                            )
-                            drawRoundRect(
-                                color = palette.selectedEdge,
-                                topLeft = Offset(insetX + half, insetY + half),
-                                size = Size((cardW - strokePx).coerceAtLeast(0f), (cardH - strokePx).coerceAtLeast(0f)),
-                                cornerRadius = CornerRadius(9.dp.toPx() - half),
-                                style = Stroke(strokePx),
-                            )
+                            val radiusPx = 9.dp.toPx()
+                            val cr = CornerRadius(radiusPx)
+                            val borderCr = CornerRadius((radiusPx - half).coerceAtLeast(0f))
+                            val fill = cssLinearGradient(100f, Size(cardW, cardH), palette.selectedStops)
+                            val borderStroke = Stroke(strokePx)
                             val barW = 2.dp.toPx()
                             val barH = 16.dp.toPx()
                             val barX =
                                 if (layoutDirection == LayoutDirection.Rtl) size.width - 5.dp.toPx() - barW
                                 else 5.dp.toPx()
-                            drawRoundRect(
-                                color = palette.selectedLabel,
-                                topLeft = Offset(barX, (size.height - barH) / 2f),
-                                size = Size(barW, barH),
-                                cornerRadius = CornerRadius(2.dp.toPx()),
-                            )
+                            val barCr = CornerRadius(2.dp.toPx())
+                            onDrawBehind {
+                                drawRoundRect(
+                                    brush = fill,
+                                    topLeft = Offset(insetX, insetY),
+                                    size = Size(cardW, cardH),
+                                    cornerRadius = cr,
+                                )
+                                drawRoundRect(
+                                    color = palette.selectedEdge,
+                                    topLeft = Offset(insetX + half, insetY + half),
+                                    size = Size((cardW - strokePx).coerceAtLeast(0f), (cardH - strokePx).coerceAtLeast(0f)),
+                                    cornerRadius = borderCr,
+                                    style = borderStroke,
+                                )
+                                drawRoundRect(
+                                    color = palette.selectedLabel,
+                                    topLeft = Offset(barX, (size.height - barH) / 2f),
+                                    size = Size(barW, barH),
+                                    cornerRadius = barCr,
+                                )
+                            }
                         }
                     } else Modifier
                 )
@@ -2016,8 +2040,34 @@ private fun ServerRow(
                         text = pingText,
                         color = pingColor,
                         modifier = Modifier
-                            .background(pingColor.copy(alpha = 0.12f), PingPillShape)
-                            .border(1.dp, pingColor.copy(alpha = 0.38f), PingPillShape)
+                            .drawWithCache {
+                                val strokePx = 1.dp.toPx()
+                                val half = strokePx / 2f
+                                val pillRadius = size.height / 2f
+                                val fillColor = pingColor.copy(alpha = 0.12f)
+                                val borderColor = pingColor.copy(alpha = 0.38f)
+                                val borderStroke = Stroke(strokePx)
+                                val fillCorner = CornerRadius(pillRadius, pillRadius)
+                                val borderCorner = CornerRadius((pillRadius - half).coerceAtLeast(0f))
+                                val borderTopLeft = Offset(half, half)
+                                val borderSize = Size(
+                                    (size.width - strokePx).coerceAtLeast(0f),
+                                    (size.height - strokePx).coerceAtLeast(0f),
+                                )
+                                onDrawBehind {
+                                    drawRoundRect(
+                                        color = fillColor,
+                                        cornerRadius = fillCorner,
+                                    )
+                                    drawRoundRect(
+                                        color = borderColor,
+                                        topLeft = borderTopLeft,
+                                        size = borderSize,
+                                        cornerRadius = borderCorner,
+                                        style = borderStroke,
+                                    )
+                                }
+                            }
                             .padding(horizontal = 9.dp, vertical = 2.dp),
                         lineHeight = 16.sp,
                         maxLines = 1,
