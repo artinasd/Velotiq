@@ -1844,6 +1844,8 @@ private fun ServerActions(
     }
 }
 
+private val PingPillShape = RoundedCornerShape(percent = 50)
+
 internal fun isProvenUnavailablePing(canTest: Boolean, delay: Delay?): Boolean =
     canTest &&
         delay != null &&
@@ -2005,13 +2007,18 @@ private fun ServerRow(
                             pop()
                         }
                     }
+                    val pingColor = when {
+                        ping < 400 -> palette.fast
+                        ping <= 800 -> palette.moderate
+                        else -> palette.slow
+                    }
                     Text(
                         text = pingText,
-                        color = when {
-                            ping < 400 -> palette.fast
-                            ping <= 800 -> palette.moderate
-                            else -> palette.slow
-                        },
+                        color = pingColor,
+                        modifier = Modifier
+                            .background(pingColor.copy(alpha = 0.12f), PingPillShape)
+                            .border(1.dp, pingColor.copy(alpha = 0.38f), PingPillShape)
+                            .padding(horizontal = 9.dp, vertical = 2.dp),
                         lineHeight = 16.sp,
                         maxLines = 1,
                         softWrap = false,

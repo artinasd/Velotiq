@@ -5,7 +5,12 @@ package com.pira.veloce
 
 import android.os.SystemClock
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -288,6 +293,89 @@ internal fun computeHomeStatusBarLayout(
     }
 }
 
+/** Fixed vivid colors for the Home hero (top bar, status, clock and dial). */
+private object HomeHero {
+    val Deep = Color(0xff110c38)
+    val Indigo = Color(0xff2a1d82)
+    val Purple = Color(0xff6a2bd0)
+    val Electric = Color(0xff3d5bff)
+    val Cyan = Color(0xff38e1ff)
+    val Magenta = Color(0xffe14bff)
+    val Text = Color(0xffffffff)
+    val Muted = Color(0xccffffff)
+    val GlassFill = Color(0x1fffffff)
+    val GlassBorder = Color(0x3dffffff)
+
+    val header =
+        HomeHeaderPalette(
+            bylineWord = Color(0xb3ffffff),
+            bylineBrand = Color(0xe0ffffff),
+            plusFill = Color(0x26ffffff),
+            plusBorder = Color(0x47ffffff),
+            qrFill = Color(0x1fffffff),
+            qrBorder = Color(0x3dffffff),
+            importGlyph = Text,
+            mutedGlyph = Color(0xdbffffff),
+        )
+    val toggles =
+        HomeServerLockPalette(
+            onFill = Color(0x2e38e1ff),
+            onBorder = Color(0xbf38e1ff),
+            onContent = Color(0xffd9f9ff),
+            offFill = GlassFill,
+            offBorder = GlassBorder,
+            offContent = Color(0xdbffffff),
+        )
+}
+
+private const val HERO_RING_TURN_MS = 14_000
+private const val HERO_WAVE_BREATH_MS = 4_200
+
+/**
+ * Static hero backdrop: a deep indigo→violet mesh that fades out at the bottom.
+ * Recorded once per size into its own layer, so animated siblings never redraw it.
+ */
+@Composable
+private fun HomeHeroBackdrop(modifier: Modifier) {
+    Spacer(
+        modifier
+            .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+            .drawWithCache {
+                val w = size.width
+                val h = size.height
+                val base = Brush.verticalGradient(
+                    0f to HomeHero.Deep,
+                    0.45f to HomeHero.Indigo,
+                    1f to HomeHero.Indigo,
+                )
+                val purpleBlob = Brush.radialGradient(
+                    listOf(HomeHero.Purple.copy(.85f), HomeHero.Purple.copy(.0f)),
+                    Offset(w * .92f, h * .12f), w * .75f,
+                )
+                val blueBlob = Brush.radialGradient(
+                    listOf(HomeHero.Electric.copy(.55f), HomeHero.Electric.copy(.0f)),
+                    Offset(w * .05f, h * .55f), w * .7f,
+                )
+                val magentaBlob = Brush.radialGradient(
+                    listOf(HomeHero.Magenta.copy(.22f), HomeHero.Magenta.copy(.0f)),
+                    Offset(w * .75f, h * .78f), w * .5f,
+                )
+                val fade = Brush.verticalGradient(
+                    0f to Color.Black,
+                    0.72f to Color.Black,
+                    1f to Color.Transparent,
+                )
+                onDrawBehind {
+                    drawRect(base)
+                    drawRect(purpleBlob)
+                    drawRect(blueBlob)
+                    drawRect(magentaBlob)
+                    drawRect(fade, blendMode = BlendMode.DstIn)
+                }
+            }
+    )
+}
+
 /** Shared geometry for the enlarged 104 dp dial face inside the 176 dp portal area. */
 internal object HomeDialMetrics {
     const val PORTAL_DP = 176f
@@ -359,13 +447,14 @@ fun Home(
         }
     val accent = tint
     val isDark = darkTheme
-    val headerPalette = remember(isDark, accent) { homeHeaderPaletteFor(isDark, accent) }
-    val lockPalette = remember(isDark, accent) { homeServerLockPaletteFor(isDark, accent) }
+    val headerPalette = HomeHero.header
+    val lockPalette = HomeHero.toggles
+    val motion = p.policy.motion
     val dotColor =
         when {
-            active -> accent
-            phase == Phase.STARTING -> Violet
-            else -> Mist
+            active -> HomeHero.Cyan
+            phase == Phase.STARTING -> HomeHero.Magenta
+            else -> Color(0x99ffffff)
         }
 
     Box(Modifier.fillMaxWidth()) {
@@ -373,8 +462,14 @@ fun Home(
         Column(
             Modifier.fillMaxWidth().padding(bottom = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
+          Box(Modifier.fillMaxWidth()) {
+            HomeHeroBackdrop(Modifier.matchParentSize())
+            Column(
+                Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
             HomeTopBar(
                 lang = lang,
                 busy = busy,
@@ -388,7 +483,7 @@ fun Home(
             HomeStatusBar(
                 statusText = tr(lang, status).uppercase(),
                 dotColor = dotColor,
-                textColor = if (active) accent else Mist,
+                textColor = if (active) HomeHero.Cyan else HomeHero.Muted,
                 rtl = langOf(lang).rtl,
                 lang = lang,
                 serverLocked = p.policy.serverLock,
@@ -399,12 +494,11 @@ fun Home(
                 onKillSwitch = onKillSwitch,
             )
             ConnectionClock(duration)
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Box(
                     Modifier.fillMaxWidth().height(portalSize),
                     contentAlignment = Alignment.Center,
                 ) {
-                    ConnectionDial(active, phase == Phase.STARTING, Modifier.matchParentSize())
+                    HeroDial(active, phase == Phase.STARTING, motion, Modifier.matchParentSize())
                     Box(
                         Modifier.size(HomeDialMetrics.FACE_DIAMETER_DP.dp)
                             .clip(CircleShape)
@@ -425,12 +519,15 @@ fun Home(
                             Icon(
                                 Icons.Outlined.PowerSettingsNew,
                                 tr(lang, action),
-                                tint = if (active) OnTint else accent,
+                                tint = HomeHero.Text,
                                 modifier = Modifier.size(HomeDialMetrics.POWER_ICON_DP.dp),
                             )
                         }
                     }
                 }
+            }
+          }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 /**
                  * Ping of the connected config, measured once
                  * after connecting (see VeloceModel.watchHomePing)
@@ -534,6 +631,10 @@ private fun HomeStatusBar(
         modifier = Modifier.fillMaxWidth(),
         content = {
             Row(
+                modifier = Modifier.clip(RoundedCornerShape(999.dp))
+                    .background(HomeHero.GlassFill)
+                    .border(1.dp, HomeHero.GlassBorder, RoundedCornerShape(999.dp))
+                    .padding(horizontal = 12.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(7.dp),
             ) {
@@ -780,7 +881,7 @@ private fun HomeBrandLockup(palette: HomeHeaderPalette, lang: String, onLogs: ()
                     fontSize = 24.sp,
                     lineHeight = 26.sp,
                     letterSpacing = (-0.5).sp,
-                    color = Ice,
+                    color = HomeHero.Text,
                     maxLines = 1,
                     softWrap = false,
                     overflow = TextOverflow.Ellipsis,
@@ -898,10 +999,10 @@ private fun ConnectingSpinner(connectingSince: Long?, modifier: Modifier = Modif
         if (remaining > 0) progress.animateTo(1f, tween(remaining, easing = LinearEasing))
     }
 
-    val accent = tint
-    val violet = Violet
-    val trackColor = Mist.copy(.28f)
-    val innerColor = Ice.copy(.85f)
+    val accent = HomeHero.Cyan
+    val violet = HomeHero.Magenta
+    val trackColor = Color(0x40ffffff)
+    val innerColor = Color(0xd9ffffff)
     Spacer(
         modifier.drawWithCache {
             val stroke = size.minDimension * .075f
@@ -925,32 +1026,60 @@ private fun ConnectingSpinner(connectingSince: Long?, modifier: Modifier = Modif
     )
 }
 
-/** Static dial artwork. Paths and brushes change only with size or appearance. */
+/**
+ * Hero dial: three independent layers. Every layer records its drawing once per size/state;
+ * motion only changes GPU layer properties (scaleY / rotationZ) read in the draw phase, so
+ * animating causes no recomposition, no relayout and no re-recording of paths.
+ */
 @Composable
-private fun ConnectionDial(active: Boolean, starting: Boolean, modifier: Modifier = Modifier) {
-    val accent = tint
-    val violet = Violet
-    val color = if (active) accent else violet
-    val ice = Ice
-    val mist = Mist
-    val fill = when {
-        active -> listOf(ice, accent, accent.copy(.86f))
-        darkTheme -> listOf(Color(0xff313550), Color(0xff191e35), Color(0xff0f1221))
-        else -> listOf(Color(0xffdfe6f5), Color(0xffcdd8ee), Color(0xffb9c8e4))
+private fun HeroDial(active: Boolean, starting: Boolean, motion: Boolean, modifier: Modifier = Modifier) {
+    val breath: State<Float>
+    val turn: State<Float>
+    if (motion) {
+        val transition = rememberInfiniteTransition(label = "hero")
+        breath = transition.animateFloat(
+            0.9f, 1.08f,
+            infiniteRepeatable(tween(HERO_WAVE_BREATH_MS, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+            label = "breath",
+        )
+        turn = transition.animateFloat(
+            0f, 360f,
+            infiniteRepeatable(tween(HERO_RING_TURN_MS, easing = LinearEasing)),
+            label = "turn",
+        )
+    } else {
+        breath = remember { mutableFloatStateOf(1f) }
+        turn = remember { mutableFloatStateOf(0f) }
     }
+    Box(modifier, contentAlignment = Alignment.Center) {
+        HeroWaves(active, Modifier.matchParentSize().graphicsLayer { scaleY = breath.value })
+        ConnectionDial(active, Modifier.matchParentSize())
+        HeroGlowRing(
+            starting,
+            Modifier.size(HomeDialMetrics.PORTAL_DP.dp).graphicsLayer { rotationZ = turn.value },
+        )
+    }
+}
 
+@Composable
+private fun HeroWaves(active: Boolean, modifier: Modifier) {
     Spacer(
-        modifier.graphicsLayer().drawWithCache {
-            val unit = size.minDimension / HomeDialMetrics.PORTAL_DP
+        modifier.drawWithCache {
             val waveRef = size.minDimension * HomeDialMetrics.WAVE_REF_RATIO
-            val faceRadius = HomeDialMetrics.FACE_RADIUS_DP * unit
             val center = Offset(size.width / 2f, size.height / 2f)
+            val glowColor = if (active) HomeHero.Cyan else HomeHero.Purple
             val surroundingGlow = Brush.radialGradient(
-                listOf(color.copy(.32f), color.copy(.09f), Color.Transparent),
-                center, waveRef * 2.25f,
+                listOf(glowColor.copy(.45f), glowColor.copy(.12f), Color.Transparent),
+                center, waveRef * 2.4f,
             )
             val waveTint = Brush.horizontalGradient(
-                listOf(Color.Transparent, violet.copy(.22f), color.copy(.10f), accent.copy(.24f), Color.Transparent)
+                listOf(
+                    Color.Transparent,
+                    HomeHero.Magenta.copy(.55f),
+                    HomeHero.Purple.copy(.35f),
+                    HomeHero.Cyan.copy(.55f),
+                    Color.Transparent,
+                )
             )
             val waves = Path().apply {
                 for (strand in 0..11) {
@@ -964,6 +1093,57 @@ private fun ConnectionDial(active: Boolean, starting: Boolean, modifier: Modifie
                     }
                 }
             }
+            val waveStroke = Stroke(.8.dp.toPx())
+            onDrawBehind {
+                drawCircle(surroundingGlow, waveRef * 2.4f)
+                drawPath(waves, waveTint, style = waveStroke)
+            }
+        }
+    )
+}
+
+/** Conic cyan→violet→magenta ring with a soft stroked glow; rotated by its layer. */
+@Composable
+private fun HeroGlowRing(starting: Boolean, modifier: Modifier) {
+    Spacer(
+        modifier.drawWithCache {
+            val unit = size.minDimension / HomeDialMetrics.PORTAL_DP
+            val center = Offset(size.width / 2f, size.height / 2f)
+            val ring = Brush.sweepGradient(
+                listOf(HomeHero.Cyan, HomeHero.Electric, HomeHero.Purple, HomeHero.Magenta, HomeHero.Cyan),
+                center,
+            )
+            val arcRadius = HomeDialMetrics.ARC_RADIUS_DP * unit
+            val arcTopLeft = center - Offset(arcRadius, arcRadius)
+            val arcSize = Size(arcRadius * 2f, arcRadius * 2f)
+            val glowWide = Stroke(9.dp.toPx(), cap = StrokeCap.Round)
+            val glowMid = Stroke(5.dp.toPx(), cap = StrokeCap.Round)
+            val core = Stroke(2.4.dp.toPx(), cap = StrokeCap.Round)
+            val thin = Stroke(1.2.dp.toPx(), cap = StrokeCap.Round)
+            val sweep = if (starting) 100f else 255f
+            onDrawBehind {
+                drawArc(ring, 45f, sweep, false, arcTopLeft, arcSize, style = glowWide, alpha = .12f)
+                drawArc(ring, 45f, sweep, false, arcTopLeft, arcSize, style = glowMid, alpha = .25f)
+                drawArc(ring, 45f, sweep, false, arcTopLeft, arcSize, style = core)
+                drawArc(ring, 320f, 58f, false, arcTopLeft, arcSize, style = thin, alpha = .85f)
+            }
+        }
+    )
+}
+
+/** Static dial base: rings, ticks and glass face. */
+@Composable
+private fun ConnectionDial(active: Boolean, modifier: Modifier = Modifier) {
+    val color = if (active) HomeHero.Cyan else Color(0xffb9a8ff)
+    val ice = HomeHero.Text
+    val fill = if (active) listOf(Color(0xff7af0ff), HomeHero.Electric, HomeHero.Purple)
+    else listOf(Color(0xff4a4f86), Color(0xff2a2d5e), Color(0xff191b3f))
+
+    Spacer(
+        modifier.drawWithCache {
+            val unit = size.minDimension / HomeDialMetrics.PORTAL_DP
+            val faceRadius = HomeDialMetrics.FACE_RADIUS_DP * unit
+            val center = Offset(size.width / 2f, size.height / 2f)
             val majorMarks = Path()
             val minorMarks = Path()
             val tickInner = HomeDialMetrics.TICK_INNER_DP * unit
@@ -979,35 +1159,25 @@ private fun ConnectionDial(active: Boolean, starting: Boolean, modifier: Modifie
                 mark.moveTo(start.x, start.y)
                 mark.lineTo(end.x, end.y)
             }
-            val waveStroke = Stroke(.72.dp.toPx())
             val ringStroke = Stroke(1.dp.toPx())
             val dialFill =
                 Brush.radialGradient(fill, center - Offset(faceRadius * .32f, faceRadius * .61f), faceRadius * 1.7f)
-            val dialRim = Brush.sweepGradient(listOf(accent, violet, accent))
-            val dialStroke = Stroke(1.8.dp.toPx())
+            val dialRim = Brush.sweepGradient(listOf(HomeHero.Cyan, HomeHero.Magenta, HomeHero.Cyan), center)
+            val dialStroke = Stroke(1.4.dp.toPx())
             val innerBevelRadius = faceRadius - HomeDialMetrics.INNER_BEVEL_INSET_DP * unit
-            val arcRadius = HomeDialMetrics.ARC_RADIUS_DP * unit
-            val arcTopLeft = center - Offset(arcRadius, arcRadius)
-            val arcSize = Size(arcRadius * 2f, arcRadius * 2f)
-            val outerArc = Stroke(2.dp.toPx(), cap = StrokeCap.Round)
-            val innerArc = Stroke(1.dp.toPx(), cap = StrokeCap.Round)
             onDrawBehind {
-                drawCircle(surroundingGlow, waveRef * 2.25f)
-                drawPath(waves, waveTint, style = waveStroke)
                 HomeDialMetrics.RING_RADII_DP.forEachIndexed { i, radiusDp ->
                     drawCircle(
-                        color.copy(.14f - .035f * i),
+                        color.copy(.26f - .06f * i),
                         radiusDp * unit,
                         style = ringStroke,
                     )
                 }
                 drawPath(majorMarks, color.copy(.7f), style = ringStroke)
-                drawPath(minorMarks, mist.copy(.24f), style = ringStroke)
+                drawPath(minorMarks, ice.copy(.22f), style = ringStroke)
                 drawCircle(dialFill, faceRadius)
-                drawCircle(dialRim, faceRadius, style = dialStroke)
-                drawCircle(ice.copy(.12f), innerBevelRadius, style = ringStroke)
-                drawArc(dialRim, 45f, if (starting) 100f else 255f, false, arcTopLeft, arcSize, style = outerArc)
-                drawArc(dialRim, 320f, 58f, false, arcTopLeft, arcSize, style = innerArc)
+                drawCircle(dialRim, faceRadius, style = dialStroke, alpha = .7f)
+                drawCircle(ice.copy(.14f), innerBevelRadius, style = ringStroke)
             }
         }
     )
@@ -1021,6 +1191,7 @@ private fun ConnectionClock(duration: LongState) {
         lineHeight = 32.sp,
         fontWeight = FontWeight.Light,
         letterSpacing = 1.sp,
+        color = HomeHero.Text,
     )
 }
 
